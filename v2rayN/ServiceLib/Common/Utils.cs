@@ -1188,11 +1188,6 @@ public class Utils
         return Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? string.Empty;
     }
 
-    public static string GetWindowsInstanceEventName()
-    {
-        return GetMd5(GetExePath().ToUpperInvariant());
-    }
-
     public static string StartupPath()
     {
         if (Environment.GetEnvironmentVariable(Global.LocalAppData) == "1")

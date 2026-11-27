@@ -25,14 +25,11 @@ internal class Program
 
     private static bool OnStartup(string[]? Args)
     {
-        if (Utils.IsWindows())
+        if (OperatingSystem.IsWindows())
         {
-            var exePathKey = Utils.GetWindowsInstanceEventName();
-            var rebootas = (Args ?? []).Any(t => t == Global.RebootAs);
-            ProgramStarted = new EventWaitHandle(false, EventResetMode.AutoReset, exePathKey, out var bCreatedNew);
-            if (!rebootas && !bCreatedNew)
+            ProgramStarted = WindowsSingleInstance.StartOrActivate(Args?.Contains(Global.RebootAs) == true);
+            if (ProgramStarted is null)
             {
-                ProgramStarted.Set();
                 return false;
             }
         }

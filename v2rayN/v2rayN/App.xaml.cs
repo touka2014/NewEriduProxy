@@ -23,13 +23,9 @@ public partial class App
     /// <param name="e"></param>
     protected override void OnStartup(StartupEventArgs e)
     {
-        var exePathKey = Utils.GetWindowsInstanceEventName();
-
-        var rebootas = e.Args.Any(t => t == Global.RebootAs);
-        ProgramStarted = new EventWaitHandle(false, EventResetMode.AutoReset, exePathKey, out var bCreatedNew);
-        if (!rebootas && !bCreatedNew)
+        ProgramStarted = WindowsSingleInstance.StartOrActivate(e.Args.Contains(Global.RebootAs));
+        if (ProgramStarted is null)
         {
-            ProgramStarted.Set();
             Environment.Exit(0);
             return;
         }
