@@ -79,26 +79,27 @@ public class StatisticsManager
 
     public async Task CloneServerStatItem(string indexId, string toIndexId)
     {
-        if (_lstServerStat == null)
-        {
-            return;
-        }
-
         if (indexId == toIndexId)
         {
             return;
         }
-
-        var stat = _lstServerStat.FirstOrDefault(t => t.IndexId == indexId);
-        if (stat == null)
+        await _statisticsLock.WaitAsync();
+        try
         {
-            return;
+            var stat = _lstServerStat?.FirstOrDefault(t => t.IndexId == indexId);
+            if (stat == null || _lstServerStat.Any(t => t.IndexId == toIndexId))
+            {
+                return;
+            }
+            var toStat = JsonUtils.DeepCopy(stat);
+            toStat.IndexId = toIndexId;
+            await SQLiteHelper.Instance.ReplaceAsync(toStat);
+            _lstServerStat.Add(toStat);
         }
-
-        var toStat = JsonUtils.DeepCopy(stat);
-        toStat.IndexId = toIndexId;
-        await SQLiteHelper.Instance.ReplaceAsync(toStat);
-        _lstServerStat.Add(toStat);
+        finally
+        {
+            _statisticsLock.Release();
+        }
     }
 
     private async Task InitData()
@@ -156,6 +157,7 @@ public class StatisticsManager
 
     public async Task UpdateParallelServerStat(ServerSpeedItem server)
     {
+        server.IsParallel = true;
         await UpdateServerStat(server);
     }
 

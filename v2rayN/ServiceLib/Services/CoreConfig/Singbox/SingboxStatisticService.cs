@@ -20,7 +20,7 @@ public partial class CoreConfigSingboxService
             {
                 enabled = true,
                 path = Utils.GetBinPath(context.LocalPortOverride.HasValue
-                    ? $"cache-parallel-{Utils.GetMd5(_node.IndexId)}.db"
+                    ? $"cache-parallel-{Utils.GetMd5(context.ParallelProfileId ?? _node.IndexId)}.db"
                     : "cache.db"),
                 store_fakeip = context.SimpleDnsItem.FakeIP == true
             };

@@ -41,7 +41,7 @@ public partial class ProfileItemModel : ReactiveObject
     public partial string TotalDown { get; set; }
 
     [Reactive]
-    public partial int MixedPort { get; set; }
+    public partial string MixedPort { get; set; }
 
     private bool _allowLan;
     public bool AllowLan
@@ -72,6 +72,22 @@ public partial class ProfileItemModel : ReactiveObject
 
     [Reactive]
     public partial string DownloadSpeed { get; set; }
+
+    public void UpdateParallelStatus(ParallelNodeStatusItem update)
+    {
+        IsParallelRunning = update.IsRunning;
+        ParallelStatus = update.Message;
+        UploadSpeed = update.IsRunning ? $"{Utils.HumanFy(update.UploadSpeed)}/s" : string.Empty;
+        DownloadSpeed = update.IsRunning ? $"{Utils.HumanFy(update.DownloadSpeed)}/s" : string.Empty;
+    }
+
+    public void UpdateTrafficTotals(ServerSpeedItem update)
+    {
+        TodayDown = Utils.HumanFy(update.TodayDown);
+        TodayUp = Utils.HumanFy(update.TodayUp);
+        TotalDown = Utils.HumanFy(update.TotalDown);
+        TotalUp = Utils.HumanFy(update.TotalUp);
+    }
 
     public string GetSummary()
     {

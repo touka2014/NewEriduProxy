@@ -6,6 +6,7 @@ public class ProfileExManager
     private ConcurrentBag<ProfileExItem> _lstProfileEx = [];
     private readonly ConcurrentQueue<string> _queIndexIds = new();
     private readonly Lock _profileExLock = new();
+    private readonly SemaphoreSlim _saveGate = new(1, 1);
     private readonly Lock _portGate = new();
     public static ProfileExManager Instance => _instance.Value;
     private static readonly string _tag = "ProfileExHandler";
@@ -122,8 +123,26 @@ public class ProfileExManager
         }
     }
 
+    public async Task RemoveAsync(HashSet<string> indexIds)
+    {
+        await _saveGate.WaitAsync();
+        try
+        {
+            lock (_profileExLock)
+            {
+                _lstProfileEx = new(_lstProfileEx.Where(item => !indexIds.Contains(item.IndexId)));
+            }
+            await SQLiteHelper.Instance.DeleteByIdsAsync<ProfileExItem>(indexIds);
+        }
+        finally
+        {
+            _saveGate.Release();
+        }
+    }
+
     public async Task SaveTo()
     {
+        await _saveGate.WaitAsync();
         try
         {
             await SaveQueueIndexIds();
@@ -131,6 +150,10 @@ public class ProfileExManager
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
+        }
+        finally
+        {
+            _saveGate.Release();
         }
     }
 
@@ -252,6 +275,26 @@ public class ProfileExManager
         }
     }
 
+    private static IEnumerable<int> MainPorts()
+    {
+        var inbound = AppManager.Instance.Config?.Inbound?.FirstOrDefault();
+        var port = inbound?.LocalPort ?? Global.DefaultLocalPort;
+        yield return port;
+        if (inbound?.SecondLocalPortEnabled == true)
+        {
+            yield return port + (int)EInboundProtocol.socks2;
+        }
+        if (inbound is { AllowLANConn: true, NewPort4LAN: true })
+        {
+            yield return port + (int)EInboundProtocol.socks3;
+        }
+    }
+
+    public bool IsReservedMixedPort(string indexId, int port)
+    {
+        return MainPorts().Contains(port) || _lstProfileEx.Any(item => item.IndexId != indexId && item.MixedPort == port);
+    }
+
     private HashSet<int> GetUnavailablePorts(IEnumerable<string> excludedIndexIds)
     {
         var excluded = excludedIndexIds.ToHashSet();
@@ -259,12 +302,13 @@ public class ProfileExManager
             .Where(x => !excluded.Contains(x.IndexId) && x.MixedPort is > 0 and < Global.MaxPort)
             .Select(x => x.MixedPort)
             .ToHashSet();
-        ports.Add(Global.DefaultLocalPort);
+        ports.UnionWith(MainPorts());
 
         try
         {
             var properties = IPGlobalProperties.GetIPGlobalProperties();
             ports.UnionWith(properties.GetActiveTcpListeners().Select(x => x.Port));
+            ports.UnionWith(properties.GetActiveTcpConnections().Select(x => x.LocalEndPoint.Port));
             ports.UnionWith(properties.GetActiveUdpListeners().Select(x => x.Port));
         }
         catch (Exception ex)

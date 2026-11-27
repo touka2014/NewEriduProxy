@@ -320,37 +320,13 @@ public partial class ProfilesViewModel : MyReactiveObject
 
     public async Task UpdateStatistics(ServerSpeedItem update)
     {
-        try
-        {
-            var item = ProfileItems.FirstOrDefault(it => it.IndexId == update.IndexId);
-            if (item != null)
-            {
-                item.UploadSpeed = $"{Utils.HumanFy(update.ProxyUp)}/s";
-                item.DownloadSpeed = $"{Utils.HumanFy(update.ProxyDown)}/s";
-                item.TodayDown = Utils.HumanFy(update.TodayDown);
-                item.TodayUp = Utils.HumanFy(update.TodayUp);
-                item.TotalDown = Utils.HumanFy(update.TotalDown);
-                item.TotalUp = Utils.HumanFy(update.TotalUp);
-            }
-        }
-        catch
-        {
-        }
+        ProfileItems.FirstOrDefault(item => item.IndexId == update.IndexId)?.UpdateTrafficTotals(update);
         await Task.CompletedTask;
     }
 
     private void UpdateParallelStatus(ParallelNodeStatusItem update)
     {
-        var item = ProfileItems.FirstOrDefault(it => it.IndexId == update.IndexId);
-        if (item == null)
-        {
-            return;
-        }
-        item.MixedPort = update.MixedPort;
-        item.IsParallelRunning = update.IsRunning;
-        item.ParallelStatus = update.Message;
-        item.UploadSpeed = update.IsRunning ? $"{Utils.HumanFy(update.UploadSpeed)}/s" : string.Empty;
-        item.DownloadSpeed = update.IsRunning ? $"{Utils.HumanFy(update.DownloadSpeed)}/s" : string.Empty;
+        ProfileItems.FirstOrDefault(item => item.IndexId == update.IndexId)?.UpdateParallelStatus(update);
     }
 
     private async Task StartParallelNodes()
@@ -373,9 +349,12 @@ public partial class ProfilesViewModel : MyReactiveObject
             {
                 continue;
             }
-            ProfileExManager.Instance.SetMixedPort(model.IndexId, model.MixedPort);
-            ProfileExManager.Instance.SetAllowLan(model.IndexId, model.AllowLan);
-            var result = await ParallelNodeManager.Instance.StartAsync(node, model.MixedPort, model.AllowLan);
+            if (!int.TryParse(model.MixedPort, out var port))
+            {
+                NoticeManager.Instance.Enqueue($"{node.Remarks}: Invalid mixed port '{model.MixedPort}'");
+                continue;
+            }
+            var result = await ParallelNodeManager.Instance.StartAsync(node, port, model.AllowLan);
             NoticeManager.Instance.Enqueue(result.Msg);
         }
         await ProfileExManager.Instance.SaveTo();
@@ -418,7 +397,7 @@ public partial class ProfilesViewModel : MyReactiveObject
             var assignments = ProfileExManager.Instance.OrganizeMixedPorts(selected.Select(x => x.IndexId));
             foreach (var model in selected)
             {
-                model.MixedPort = assignments[model.IndexId];
+                model.MixedPort = assignments[model.IndexId].ToString();
             }
             await ProfileExManager.Instance.SaveTo();
             var first = assignments.Values.Min();
@@ -538,9 +517,9 @@ public partial class ProfilesViewModel : MyReactiveObject
                         TodayUp = t22 == null ? "" : Utils.HumanFy(t22.TodayUp),
                         TotalDown = t22 == null ? "" : Utils.HumanFy(t22.TotalDown),
                         TotalUp = t22 == null ? "" : Utils.HumanFy(t22.TotalUp),
-                        MixedPort = t33?.MixedPort is > 0 and < Global.MaxPort
+                        MixedPort = (t33?.MixedPort is > 0 and < Global.MaxPort
                             ? t33.MixedPort
-                            : ProfileExManager.Instance.GetMixedPort(t.IndexId),
+                            : ProfileExManager.Instance.GetMixedPort(t.IndexId)).ToString(),
                         AllowLan = t33?.AllowLan ?? false,
                         IsParallelRunning = ParallelNodeManager.Instance.IsRunning(t.IndexId),
                         ParallelStatus = ParallelNodeManager.Instance.IsRunning(t.IndexId) ? "Running" : "Stopped",
@@ -608,6 +587,11 @@ public partial class ProfilesViewModel : MyReactiveObject
         }
         if (ret == true)
         {
+            var restart = await ParallelNodeManager.Instance.RestartIfRunningAsync(item.IndexId);
+            if (restart is not null)
+            {
+                NoticeManager.Instance.Enqueue(restart.Msg);
+            }
             await RefreshServers();
             if (item.IndexId == _config.IndexId)
             {

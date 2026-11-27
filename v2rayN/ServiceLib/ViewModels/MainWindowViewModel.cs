@@ -711,21 +711,31 @@ public partial class MainWindowViewModel : MyReactiveObject
                 await SysProxyHandler.UpdateSysProxy(_config, false);
                 await Task.Delay(1000);
             });
-            RxSchedulers.MainThreadScheduler.Schedule(async () =>
+            var context = allResult.MainResult.Context;
+            if (context.AppConfig.Inbound.First().EnableMainInbound || context.IsTunEnabled
+                || allResult.PreSocksResult != null || profileItem.ConfigType == EConfigType.Custom
+                || context.FullConfigTemplate is { Enabled: true, Config: { Length: > 0 } })
             {
-                var result = await StatusBarViewModel.TestServerAvailability();
-                if (result == null || profileItem.IndexId.IsNullOrEmpty())
+                RxSchedulers.MainThreadScheduler.Schedule(async () =>
                 {
-                    return;
-                }
+                    var result = await StatusBarViewModel.TestServerAvailability();
+                    if (result == null || profileItem.IndexId.IsNullOrEmpty())
+                    {
+                        return;
+                    }
 
-                await ProfilesViewModel.SetSpeedTestResult(new()
-                {
-                    IndexId = profileItem.IndexId,
-                    IpInfo = result.Ip,
-                    Delay = result.Time > 0 ? result.Time.ToString() : null
+                    await ProfilesViewModel.SetSpeedTestResult(new()
+                    {
+                        IndexId = profileItem.IndexId,
+                        IpInfo = result.Ip,
+                        Delay = result.Time > 0 ? result.Time.ToString() : null
+                    });
                 });
-            });
+            }
+            else
+            {
+                RxSchedulers.MainThreadScheduler.Schedule(() => StatusBarViewModel.RunningInfoDisplay = string.Empty);
+            }
 
             var showClashUI = AppManager.Instance.IsRunningCore(ECoreType.sing_box);
             if (showClashUI)

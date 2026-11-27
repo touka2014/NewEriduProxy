@@ -84,6 +84,17 @@ public sealed class SQLiteHelper
         return await _dbAsync.DeleteAsync(primaryKey.GetValue(model), mapping);
     }
 
+    public Task DeleteByIdsAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(IEnumerable<string> ids)
+    {
+        return _dbAsync.RunInTransactionAsync(connection =>
+        {
+            foreach (var id in ids)
+            {
+                connection.Delete<T>(id);
+            }
+        });
+    }
+
     public async Task<int> DeleteAllAsync<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>()
     {
         return await _dbAsync.DeleteAllAsync<T>();

@@ -14,7 +14,17 @@ public static class WindowsSingleInstance
     public static EventWaitHandle? StartOrActivate(bool restarting)
     {
         var name = Utils.GetMd5(Utils.GetExePath().ToUpperInvariant());
-        var signal = new EventWaitHandle(false, EventResetMode.AutoReset, name, out var first);
+        EventWaitHandle signal;
+        bool first;
+        try
+        {
+            signal = new EventWaitHandle(false, EventResetMode.AutoReset, name, out first);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // An elevated instance owns the activation event.
+            return null;
+        }
         var ownerName = name + ".Owner";
         if (first || restarting)
         {

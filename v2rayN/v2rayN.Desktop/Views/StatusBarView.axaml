@@ -52,7 +52,7 @@
                 VerticalAlignment="Center"
                 DockPanel.Dock="Left"
                 Orientation="Horizontal">
-                <TextBlock Margin="{StaticResource MarginLr8}" VerticalAlignment="Center" Text="Local mixed :20808" />
+                <TextBlock Margin="{StaticResource MarginLr8}" VerticalAlignment="Center" x:Name="txtMainInboundLabel" />
                 <ToggleSwitch
                     x:Name="togEnableMainInbound"
                     Margin="{StaticResource Margin4}"

@@ -202,20 +202,15 @@ public class DownloadService : IDisposable
     }
 
     /// <summary>
-    ///     Gets redirect target URL without following redirects automatically.
+    ///     Gets the final URL after an HTTP redirect.
     /// </summary>
-    public async Task<string?> UrlRedirectAsync(string url, CancellationToken cancellationToken = default)
+    public async Task<string?> GetFinalUrlAsync(string url, CancellationToken cancellationToken = default)
     {
         using var client = new HttpClient(GetHandler(), false);
 
-        var response = await client.GetAsync(url, cancellationToken);
-        if (response.StatusCode == HttpStatusCode.Redirect && response.Headers.Location is not null)
-        {
-            return response.Headers.Location.ToString();
-        }
-        Error?.Invoke(this, new ErrorEventArgs(new Exception("StatusCode error: " + response.StatusCode)));
-        Logging.SaveLog("StatusCode error: " + url);
-        return null;
+        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return response.RequestMessage?.RequestUri?.AbsoluteUri;
     }
 
     /// <summary>
@@ -283,6 +278,10 @@ public class DownloadService : IDisposable
             client.Timeout = Timeout.InfiniteTimeSpan;
 
             var uri = new Uri(url);
+            if (uri.Host == "api.github.com")
+            {
+                client.DefaultRequestHeaders.UserAgent.ParseAdd(Global.AppName);
+            }
             if (uri.UserInfo.IsNotEmpty())
             {
                 client.DefaultRequestHeaders.Authorization =

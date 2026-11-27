@@ -291,38 +291,28 @@ public partial class CheckUpdateViewModel : MyReactiveObject
     {
         if (_lstUpdated.Count > 0 && _lstUpdated.Count(x => x.IsFinished == true) == _lstUpdated.Count)
         {
-            await UpdateFinishedSub(false);
-            await Task.Delay(2000);
-            await UpgradeCore();
-
-            if (_lstUpdated.Any(x => x.CoreType == _v2rayN && x.IsFinished == true))
+            var coreTypes = _lstUpdated
+                .Where(item => item.CoreType.HasValue && item.CoreType != _v2rayN && File.Exists(item.FileName))
+                .Select(item => item.CoreType!.Value).ToHashSet();
+            try
             {
-                await Task.Delay(1000);
-                await UpgradeN();
+                if (coreTypes.Count > 0)
+                {
+                    await CoreManager.Instance.UpgradeCoresAsync(coreTypes, UpgradeCore);
+                }
+
+                if (_lstUpdated.Any(x => x.CoreType == _v2rayN && x.FileName.IsNotEmpty()))
+                {
+                    await UpgradeN();
+                }
             }
-            await Task.Delay(1000);
-            await UpdateFinishedSub(true);
-        }
-    }
-
-    private async Task UpdateFinishedSub(bool blReload)
-    {
-        RxSchedulers.MainThreadScheduler.Schedule(() =>
-        {
-            _ = UpdateFinishedResult(blReload);
-        });
-        await Task.CompletedTask;
-    }
-
-    public async Task UpdateFinishedResult(bool blReload)
-    {
-        if (blReload)
-        {
-            ReloadRequested.Publish();
-        }
-        else
-        {
-            await CoreManager.Instance.CoreStop();
+            finally
+            {
+                if (coreTypes.Count > 0 || _lstUpdated.Any(item => item.IsGeoFile))
+                {
+                    RxSchedulers.MainThreadScheduler.Schedule(() => ReloadRequested.Publish());
+                }
+            }
         }
     }
 
@@ -359,7 +349,7 @@ public partial class CheckUpdateViewModel : MyReactiveObject
     {
         foreach (var item in _lstUpdated)
         {
-            if (item.FileName.IsNullOrEmpty() || item.IsGeoFile)
+            if (item.FileName.IsNullOrEmpty() || item.IsGeoFile || item.CoreType == _v2rayN)
             {
                 continue;
             }
@@ -392,7 +382,17 @@ public partial class CheckUpdateViewModel : MyReactiveObject
             }
             else
             {
-                FileUtils.ZipExtractToFile(fileName, toPath, "geo");
+                try
+                {
+                    var info = CoreInfoManager.Instance.GetCoreInfo(item.CoreType!.Value);
+                    await FileUtils.InstallCoreZipAsync(fileName, toPath, info.CoreExes);
+                }
+                catch (Exception ex)
+                {
+                    Logging.SaveLog(_tag, ex);
+                    await UpdateView(item.CoreType, $"Core installation failed: {ex.Message}");
+                    continue;
+                }
             }
 
             if (Utils.IsNonWindows())

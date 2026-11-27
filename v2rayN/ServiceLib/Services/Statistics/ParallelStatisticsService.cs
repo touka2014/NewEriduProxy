@@ -2,7 +2,7 @@ using System.Net.WebSockets;
 
 namespace ServiceLib.Services.Statistics;
 
-public sealed class ParallelStatisticsService : IDisposable
+public sealed class ParallelStatisticsService : IAsyncDisposable
 {
     private const long LinkBase = 1024;
     private readonly string _indexId;
@@ -11,7 +11,7 @@ public sealed class ParallelStatisticsService : IDisposable
     private readonly Func<ServerSpeedItem, Task> _updateFunc;
     private readonly CancellationTokenSource _cts = new();
     private ServerSpeedItem _last = new();
-    private ClientWebSocket? _webSocket;
+    private readonly Task _worker;
 
     public ParallelStatisticsService(string indexId, ECoreType coreType, int statePort, Func<ServerSpeedItem, Task> updateFunc)
     {
@@ -19,37 +19,38 @@ public sealed class ParallelStatisticsService : IDisposable
         _coreType = coreType;
         _statePort = statePort;
         _updateFunc = updateFunc;
-        _ = Task.Run(RunAsync);
+        _worker = RunAsync(_cts.Token);
     }
 
-    private async Task RunAsync()
+    private async Task RunAsync(CancellationToken token)
     {
-        await Task.Delay(500, _cts.Token).ContinueWith(_ => { });
-        if (_cts.IsCancellationRequested)
+        try
         {
-            return;
+            await Task.Delay(500, token).ConfigureAwait(false);
+            if (_coreType == ECoreType.sing_box)
+            {
+                await RunSingboxAsync(token);
+            }
+            else
+            {
+                await RunXrayAsync(token);
+            }
         }
-
-        if (_coreType == ECoreType.sing_box)
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            await RunSingboxAsync();
-        }
-        else
-        {
-            await RunXrayAsync();
         }
     }
 
-    private async Task RunXrayAsync()
+    private async Task RunXrayAsync(CancellationToken token)
     {
         var url = $"{Global.HttpProtocol}{Global.Loopback}:{_statePort}/debug/vars";
         using var client = HttpClientHelper.Instance.GetHttpClient(false);
-        while (!_cts.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                await Task.Delay(1000, _cts.Token);
-                var result = await client.GetStringAsync(url, _cts.Token).ConfigureAwait(false);
+                await Task.Delay(1000, token);
+                var result = await client.GetStringAsync(url, token).ConfigureAwait(false);
                 var source = JsonUtils.Deserialize<V2rayMetricsVars>(result);
                 if (source?.stats?.outbound == null)
                 {
@@ -80,7 +81,7 @@ public sealed class ParallelStatisticsService : IDisposable
                 _last = total;
                 await _updateFunc(update);
             }
-            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 break;
             }
@@ -91,18 +92,18 @@ public sealed class ParallelStatisticsService : IDisposable
         }
     }
 
-    private async Task RunSingboxAsync()
+    private async Task RunSingboxAsync(CancellationToken token)
     {
-        while (!_cts.IsCancellationRequested)
+        while (!token.IsCancellationRequested)
         {
             try
             {
-                _webSocket = new ClientWebSocket();
-                await _webSocket.ConnectAsync(new Uri($"ws://{Global.Loopback}:{_statePort}/traffic"), _cts.Token);
+                using var webSocket = new ClientWebSocket();
+                await webSocket.ConnectAsync(new Uri($"ws://{Global.Loopback}:{_statePort}/traffic"), token);
                 var buffer = new byte[2048];
-                while (_webSocket.State == WebSocketState.Open && !_cts.IsCancellationRequested)
+                while (webSocket.State == WebSocketState.Open && !token.IsCancellationRequested)
                 {
-                    var result = await _webSocket.ReceiveAsync(buffer, _cts.Token);
+                    var result = await webSocket.ReceiveAsync(buffer, token);
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
                         break;
@@ -126,21 +127,25 @@ public sealed class ParallelStatisticsService : IDisposable
             }
             catch
             {
-                await Task.Delay(1000, _cts.Token).ContinueWith(_ => { });
-            }
-            finally
-            {
-                _webSocket?.Dispose();
-                _webSocket = null;
+                await Task.Delay(1000, token);
             }
         }
     }
 
-    public void Dispose()
+    public async ValueTask DisposeAsync()
     {
-        _cts.Cancel();
-        _webSocket?.Abort();
-        _webSocket?.Dispose();
-        _cts.Dispose();
+        await _cts.CancelAsync();
+        try
+        {
+            await _worker;
+        }
+        catch (Exception ex)
+        {
+            Logging.SaveLog(nameof(ParallelStatisticsService), ex);
+        }
+        finally
+        {
+            _cts.Dispose();
+        }
     }
 }

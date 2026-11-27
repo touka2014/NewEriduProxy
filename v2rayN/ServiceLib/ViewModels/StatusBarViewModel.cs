@@ -103,6 +103,9 @@ public partial class StatusBarViewModel : MyReactiveObject
     public partial bool EnableMainInbound { get; set; }
 
     [Reactive]
+    public partial string MainInboundLabel { get; set; }
+
+    [Reactive]
     public partial bool BlIsNonWindows { get; set; }
 
     #endregion UI
@@ -372,7 +375,9 @@ public partial class StatusBarViewModel : MyReactiveObject
     {
         if ((type is ESysProxyType.ForcedChange or ESysProxyType.Pac) && !_config.Inbound.First().EnableMainInbound)
         {
-            _config.Inbound.First().EnableMainInbound = EnableMainInbound = true;
+            _config.Inbound.First().EnableMainInbound = true;
+            EnableMainInbound = true;
+            await InboundDisplayStatus();
             await ConfigHandler.SaveConfig(_config);
             ReloadRequested.Publish();
         }
@@ -518,23 +523,25 @@ public partial class StatusBarViewModel : MyReactiveObject
 
     public async Task InboundDisplayStatus()
     {
-        if (!_config.Inbound.First().EnableMainInbound)
+        var inbound = _config.Inbound.First();
+        MainInboundLabel = $"Local mixed :{inbound.LocalPort}";
+        if (!inbound.EnableMainInbound)
         {
             InboundDisplay = $"{ResUI.LabLocal}: disabled";
         }
         else
         {
-        StringBuilder sb = new();
-        sb.Append($"[{EInboundProtocol.mixed}:{AppManager.Instance.GetLocalPort(EInboundProtocol.socks)}");
-        if (_config.Inbound.First().SecondLocalPortEnabled)
-        {
-            sb.Append($",{AppManager.Instance.GetLocalPort(EInboundProtocol.socks2)}");
-        }
-        sb.Append(']');
-        InboundDisplay = $"{ResUI.LabLocal}:{sb}";
+            StringBuilder sb = new();
+            sb.Append($"[{EInboundProtocol.mixed}:{AppManager.Instance.GetLocalPort(EInboundProtocol.socks)}");
+            if (_config.Inbound.First().SecondLocalPortEnabled)
+            {
+                sb.Append($",{AppManager.Instance.GetLocalPort(EInboundProtocol.socks2)}");
+            }
+            sb.Append(']');
+            InboundDisplay = $"{ResUI.LabLocal}:{sb}";
         }
 
-        if (_config.Inbound.First().AllowLANConn)
+        if (inbound.EnableMainInbound && inbound.AllowLANConn)
         {
             var lan = _config.Inbound.First().NewPort4LAN
                 ? $"[{EInboundProtocol.mixed}:{AppManager.Instance.GetLocalPort(EInboundProtocol.socks3)}]"
@@ -550,7 +557,7 @@ public partial class StatusBarViewModel : MyReactiveObject
 
     public async Task UpdateStatistics(ServerSpeedItem update)
     {
-        if (!_config.GuiItem.DisplayRealTimeSpeed)
+        if (update.IsParallel || !_config.GuiItem.DisplayRealTimeSpeed)
         {
             return;
         }

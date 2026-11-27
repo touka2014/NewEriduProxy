@@ -181,7 +181,11 @@ public partial class UpdateService(DownloadService downloadService, Config confi
             }
 
             var gitHubReleases = JsonUtils.Deserialize<List<GitHubRelease>>(result);
-            var gitHubRelease = preRelease ? gitHubReleases?.First() : gitHubReleases?.First(r => r.Prerelease == false);
+            var gitHubRelease = gitHubReleases?.FirstOrDefault(r => !r.Draft && (preRelease || !r.Prerelease));
+            if (gitHubRelease == null)
+            {
+                return new UpdateResult(false, preRelease ? "No published release was found." : "No stable release was found.");
+            }
             tagName = gitHubRelease?.TagName;
             //var body = gitHubRelease?.Body;
 
@@ -192,7 +196,7 @@ public partial class UpdateService(DownloadService downloadService, Config confi
                 if (remoteVersion > lockedMaxVersion)
                 {
                     var fallbackRelease = gitHubReleases?
-                        .Where(r => preRelease || !r.Prerelease)
+                        .Where(r => !r.Draft && (preRelease || !r.Prerelease))
                         .Select(r => new { Release = r, IsValid = SemanticVersion.TryParse(r.TagName, out var v), Version = v })
                         .Where(x => x.IsValid && x.Version <= coreInfo.LockedMaxVersion)
                         .MaxBy(x => x.Version)?
@@ -205,16 +209,26 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         }
         else
         {
-            var url = Path.Combine(coreInfo.Url, "latest");
-            var lastUrl = await downloadService.UrlRedirectAsync(url, cancellationToken);
-            if (lastUrl == null)
+            var url = coreInfo.Url.TrimEnd('/') + "/latest";
+            try
             {
-                return new UpdateResult(false, "");
+                var finalUrl = await downloadService.GetFinalUrlAsync(url, cancellationToken);
+                var parts = finalUrl == null ? null : new Uri(finalUrl).AbsolutePath.Split("/tag/", 2);
+                if (parts is not [_, { Length: > 0 } tag])
+                {
+                    return new UpdateResult(false, "No stable release was found.");
+                }
+                tagName = tag;
             }
-
-            tagName = lastUrl?.Split("/tag/").LastOrDefault();
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                return new UpdateResult(false, "No stable release was found.");
+            }
         }
-        return new UpdateResult(true, new SemanticVersion(tagName));
+        var version = new SemanticVersion(tagName);
+        return version.Equals(new SemanticVersion(0, 0, 0))
+            ? new UpdateResult(false, "No compatible release tag was found.")
+            : new UpdateResult(true, version);
     }
 
     [GeneratedRegex(@"v?(?<version>\d+\.\d+\.\d+(?:-[0-9a-zA-Z.-]+)?(?:\+[0-9a-zA-Z.-]+)?)", RegexOptions.IgnoreCase)]

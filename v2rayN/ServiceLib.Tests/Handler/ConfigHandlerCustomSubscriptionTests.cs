@@ -19,6 +19,7 @@ public class ConfigHandlerCustomSubscriptionTests
         CoreConfigTestFactory.BindAppManagerConfig(config);
         SQLiteHelper.Instance.CreateTable<SubItem>();
         SQLiteHelper.Instance.CreateTable<ProfileItem>();
+        SQLiteHelper.Instance.CreateTable<ProfileExItem>();
 
         var subId = $"sub-{Guid.NewGuid():N}";
         await SQLiteHelper.Instance.ReplaceAsync(new SubItem
@@ -53,6 +54,7 @@ public class ConfigHandlerCustomSubscriptionTests
         CoreConfigTestFactory.BindAppManagerConfig(config);
         SQLiteHelper.Instance.CreateTable<SubItem>();
         SQLiteHelper.Instance.CreateTable<ProfileItem>();
+        SQLiteHelper.Instance.CreateTable<ProfileExItem>();
 
         var subId = $"sub-failed-{Guid.NewGuid():N}";
         await SQLiteHelper.Instance.ReplaceAsync(new SubItem

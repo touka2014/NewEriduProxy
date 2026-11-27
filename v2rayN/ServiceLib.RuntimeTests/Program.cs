@@ -1,8 +1,12 @@
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
+using ServiceLib.Handler.Builder;
+using ServiceLib.Handler.Fmt;
 using ReactiveUI.Primitives;
 using ServiceLib;
 using ServiceLib.Common;
@@ -61,13 +65,20 @@ await SQLiteHelper.Instance.InsertAsync(new ServerStatItem
     TodayUp = 1234, TodayDown = 5678, TotalUp = 1234, TotalDown = 5678,
 });
 await ProfileExManager.Instance.Init();
-await StatisticsManager.Instance.Init(config, _ => Task.CompletedTask);
+var parallelSamples = new ConcurrentDictionary<string, bool>();
+await StatisticsManager.Instance.Init(config, sample =>
+{
+    parallelSamples[sample.IndexId] = sample.IsParallel;
+    return Task.CompletedTask;
+});
 Require(StatisticsManager.Instance.ServerStat.Single().TodayDown == 0, "Reset yesterday's daily counters");
 await CoreManager.Instance.Init(config, (_, message) => { Console.WriteLine(message); return Task.CompletedTask; });
 var telemetry = new ConcurrentDictionary<string, (long Up, long Down)>();
+var lastStatus = new ConcurrentDictionary<string, ParallelNodeStatusItem>();
 var telemetryTicks = new ConcurrentDictionary<string, int>();
 using var subscription = AppEvents.ParallelNodeStatusChanged.AsObservable().Subscribe(update =>
 {
+    lastStatus[update.IndexId] = update;
     telemetryTicks.AddOrUpdate(update.IndexId, 1, (_, count) => count + 1);
     telemetry.AddOrUpdate(update.IndexId, (update.UploadSpeed, update.DownloadSpeed),
         (_, previous) => (Math.Max(previous.Up, update.UploadSpeed), Math.Max(previous.Down, update.DownloadSpeed)));
@@ -80,6 +91,7 @@ Require(ports.All(port => port >= 40000 && port <= 48999), "Stay within the pref
 
 try
 {
+    await CheckLegacyTunHop();
     for (var i = 0; i < nodes.Length; i++)
     {
         var result = await ParallelNodeManager.Instance.StartAsync(nodes[i], assignments[nodes[i].IndexId], i % 2 == 1);
@@ -97,6 +109,7 @@ try
     var sameNode = await ParallelNodeManager.Instance.StartAsync(nodes[0], assignments[nodes[0].IndexId], false);
     Require(sameNode.Success, "Starting the same listener again is idempotent");
     var conflictNode = nodes[0].WithIndex("smoke-conflict");
+    await SQLiteHelper.Instance.InsertAsync(conflictNode);
     var conflict = await ParallelNodeManager.Instance.StartAsync(conflictNode, assignments[nodes[0].IndexId], false);
     Require(!conflict.Success, "Reject an occupied TCP mixed port");
     using (var udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
@@ -121,6 +134,7 @@ try
     }
     await WaitUntil(() => nodes.All(node => telemetry.TryGetValue(node.IndexId, out var rates) && rates.Up > 0 && rates.Down > 0),
         "Receive independent live upload/download telemetry");
+    Require(nodes.All(node => parallelSamples.GetValueOrDefault(node.IndexId)), "Mark all parallel accounting samples with their source");
     await StatisticsManager.Instance.SaveTo();
     foreach (var node in nodes)
     {
@@ -140,6 +154,77 @@ try
         Require(profile is not null && profile.MixedPort == assignments[nodes[i].IndexId] && profile.AllowLan == (i % 2 == 1),
             $"Persist mixed port and LAN policy for {nodes[i].IndexId}");
     }
+    var manager = ParallelNodeManager.Instance;
+    var replace = nodes[1];
+    var port = assignments[replace.IndexId];
+    var oldConfigPaths = Directory.GetFiles(Utils.GetBinConfigPath(), "configParallel*.json");
+    var failed = await manager.StartAsync(replace, assignments[nodes[2].IndexId], true);
+    Require(!failed.Success && !manager.IsRunning(replace.IndexId) && !IsListening(port)
+        && !lastStatus[replace.IndexId].IsRunning && lastStatus[replace.IndexId].UploadSpeed == 0,
+        "Failed rebind stops the original listener and clears live status");
+    Require(oldConfigPaths.Count(File.Exists) == oldConfigPaths.Length - 1
+        && ProfileExManager.Instance.GetMixedPort(replace.IndexId) == port,
+        "Failed rebind removes its config and keeps the saved port");
+    var template = new FullConfigTemplateItem
+    {
+        Id = "smoke-template", CoreType = ECoreType.Xray, Enabled = true, Config = """{"inbounds":[]}"""
+    };
+    await SQLiteHelper.Instance.ReplaceAsync(template);
+    try
+    {
+        var templated = await manager.StartAsync(replace, port, true);
+        Require(!templated.Success && templated.Msg.Contains("template") && !IsListening(port),
+            "An incompatible full template cannot launch a listener with unexpected bindings");
+    }
+    finally
+    {
+        await SQLiteHelper.Instance.DeleteAsync(template);
+    }
+    Require((await manager.StartAsync(replace, port, true)).Success, "Restart after correcting a port conflict");
+    Require((await manager.RestartIfRunningAsync(replace.IndexId))?.Success == true, "Reapply an edited running profile");
+    await Task.Delay(1800);
+    Require(manager.IsRunning(replace.IndexId) && IsListening(port) && lastStatus[replace.IndexId].IsRunning,
+        "The retired process monitor cannot remove its replacement");
+
+    var coreDir = Utils.GetBinPath("", "Xray");
+    var xrayName = Utils.GetExeName("xray");
+    var testZip = Utils.GetTempPath("smoke-core.zip");
+    using (var archive = new ZipArchive(File.Create(testZip), ZipArchiveMode.Create))
+    {
+        archive.CreateEntryFromFile(Path.Combine(coreDir, xrayName), xrayName, CompressionLevel.NoCompression);
+    }
+    await CoreManager.Instance.UpgradeCoresAsync([ECoreType.Xray], async () =>
+    {
+        Require(!IsListening(port) && nodes.Skip(2).All(node => manager.IsRunning(node.IndexId)),
+            "Upgrading Xray stops its listeners and preserves both sing-box listeners");
+        await FileUtils.InstallCoreZipAsync(testZip, coreDir, ["xray"]);
+    });
+    Require((await manager.StartAsync(replace, port, true)).Success, "Launch the replaced Xray executable");
+    // Only the freshly replaced Xray in this harness directory is running.
+    var ownedExecutable = Path.GetFullPath(Path.Combine(coreDir, xrayName));
+    var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+    using (var process = System.Diagnostics.Process.GetProcessesByName("xray").Single(p =>
+    {
+        try { return string.Equals(p.MainModule?.FileName, ownedExecutable, comparison); }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }))
+    {
+        process.Kill();
+        await process.WaitForExitAsync();
+    }
+    await WaitUntil(() => lastStatus[replace.IndexId].Message == "Core exited" && !IsListening(port),
+        "Unexpected core exit clears the listener status");
+    File.Delete(testZip);
+
+    await ConfigHandler.RemoveServers(config, [nodes[2]]);
+    Require(!manager.IsRunning(nodes[2].IndexId) && !IsListening(assignments[nodes[2].IndexId])
+        && !File.Exists(Utils.GetBinPath($"cache-parallel-{Utils.GetMd5(nodes[2].IndexId)}.db")),
+        "Deleting a profile retires its running listener and cache");
+    Require(!(await manager.StartAsync(nodes[2], assignments[nodes[2].IndexId], false)).Success,
+        "A stale selection cannot relaunch a deleted profile");
+    await CheckSubscriptionReplacement();
+
 }
 finally
 {
@@ -150,6 +235,85 @@ finally
 Require(ports.All(port => !IsListening(port)), "Stop all listeners");
 Require(Directory.GetFiles(Utils.GetBinConfigPath(), "configParallel*.json").Length == 0, "Remove temporary parallel configurations");
 Console.WriteLine("Runtime smoke checks passed.");
+
+async Task CheckLegacyTunHop()
+{
+    var inbound = config.Inbound[0];
+    using var probe = new TcpListener(IPAddress.Loopback, 0);
+    probe.Start();
+    inbound.LocalPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
+    inbound.AllowLANConn = true;
+    inbound.SecondLocalPortEnabled = true;
+    config.TunModeItem.EnableTun = true;
+    try
+    {
+        var contexts = await CoreConfigContextBuilder.BuildAll(config, nodes[0]);
+        var main = contexts.MainResult.Context;
+        var front = contexts.PreSocksResult?.Context;
+        Require(contexts.Success && main.RequireLoopbackInbound && front?.IsTunEnabled == true
+            && front.Node.Port == inbound.LocalPort, "Legacy TUN connects to the configured Xray hop");
+        var generated = await CoreConfigHandler.GenerateClientConfig(main, null);
+        var only = JsonNode.Parse(generated.Data!.ToString()!)!["inbounds"]!.AsArray().Single()!;
+        Require(only["listen"]!.ToString() == Global.Loopback && (int)only["port"]! == inbound.LocalPort
+            && !inbound.EnableMainInbound, "The internal hop opens only loopback with the public switch off");
+        // Launch just the generated main context. The harness never installs a TUN device or changes host routes.
+        await CoreManager.Instance.LoadCore(main, null);
+        using var client = new TcpClient();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await client.ConnectAsync(IPAddress.Loopback, inbound.LocalPort, timeout.Token);
+        await client.GetStream().WriteAsync(new byte[] { 5, 1, 0 }, timeout.Token);
+        var reply = new byte[2];
+        await client.GetStream().ReadExactlyAsync(reply, timeout.Token);
+        Require(reply.SequenceEqual(new byte[] { 5, 0 }), "Real Xray accepts the TUN front end's SOCKS greeting");
+        Require(Enumerable.Range(inbound.LocalPort, 3).All(p => ProfileExManager.Instance.IsReservedMixedPort("probe", p)),
+            "Configured main, secondary and LAN ports are reserved even when disabled");
+    }
+    finally
+    {
+        await CoreManager.Instance.CoreStop();
+        inbound.LocalPort = Global.DefaultLocalPort;
+        inbound.AllowLANConn = false;
+        inbound.SecondLocalPortEnabled = false;
+        config.TunModeItem.EnableTun = false;
+    }
+}
+
+async Task CheckSubscriptionReplacement()
+{
+    const string subId = "smoke-subscription";
+    var uri = $"socks://127.0.0.1:{upstream.Port}#Subscription";
+    var manager = ParallelNodeManager.Instance;
+    var settings = ProfileExManager.Instance;
+    Require(await ConfigHandler.AddBatchServers(config, uri, subId, true) == 1, "Import a synthetic subscription");
+    var old = (await AppManager.Instance.ProfileItems(subId))!.Single();
+    var port = settings.GetMixedPort(old.IndexId);
+    Require((await manager.StartAsync(old, port, true)).Success, "Start the subscription's LAN listener");
+    Require(await ConfigHandler.AddBatchServers(config, "not a profile", subId, true) < 1 && manager.IsRunning(old.IndexId),
+        "A failed refresh keeps the original listener");
+    Require(await ConfigHandler.AddBatchServers(config, uri, subId, true) == 1, "Refresh the same subscription");
+    var next = (await AppManager.Instance.ProfileItems(subId))!.Single();
+    var saved = await SQLiteHelper.Instance.TableAsync<ProfileExItem>().FirstAsync(item => item.IndexId == next.IndexId);
+    Require(old.IndexId != next.IndexId && saved.MixedPort == port && saved.AllowLan && !IsListening(port)
+        && !(await settings.GetProfileExs()).Any(item => item.IndexId == old.IndexId)
+        && await SQLiteHelper.Instance.TableAsync<ProfileExItem>().Where(item => item.IndexId == old.IndexId).CountAsync() == 0,
+        "Refresh transfers a unique listener assignment and removes the old runtime and settings");
+    Require(await ConfigHandler.AddBatchServers(config, uri + Environment.NewLine + uri.Replace("#Subscription", "#%53ubscription"), subId, true) == 2,
+        "Refresh a subscription with duplicate candidates");
+    var duplicates = (await AppManager.Instance.ProfileItems(subId))!;
+    Require(duplicates.All(item => !settings.GetAllowLan(item.IndexId)) &&
+        duplicates.Select(item => settings.GetMixedPort(item.IndexId)).Distinct().Count() == 2,
+        "Ambiguous replacements get distinct ports and loopback bindings");
+
+    var masque = new ProfileItem { ConfigType = EConfigType.MASQUE, Address = "127.0.0.1", Port = 443, Password = "synthetic", Remarks = "Inner import" };
+    var inner = InnerFmt.ToUri([masque])!;
+    Require(await ConfigHandler.AddBatchServers(config, inner, subId, false) == 1, "Import a MASQUE internal URI");
+    var manual = (await AppManager.Instance.ProfileItems(subId))!.Single(item => !item.IsSub);
+    var assigned = await SQLiteHelper.Instance.TableAsync<ProfileExItem>().FirstAsync(item => item.IndexId == manual.IndexId);
+    Require(assigned.MixedPort is >= Global.ParallelPortMin and <= Global.ParallelPortMax, "Internal URI port is saved at import");
+    await ConfigHandler.RemoveServersViaSubid(config, subId, true);
+    Require((await AppManager.Instance.ProfileItems(subId))!.Single().IndexId == manual.IndexId, "Subscription-only deletion preserves manual profiles");
+}
 
 static bool IsListening(int port) => IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port);
 static void Require(bool condition, string message)

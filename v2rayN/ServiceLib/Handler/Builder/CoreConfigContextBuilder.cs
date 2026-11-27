@@ -173,6 +173,7 @@ public class CoreConfigContextBuilder
             Context = mainResult.Context with
             {
                 IsTunEnabled = false,
+                RequireLoopbackInbound = node.ConfigType != EConfigType.Custom && preResult.Context.IsTunEnabled,
                 // main core doesn't handle tun directly when pre-socks is used
                 ProtectDomainList = [.. mainResult.Context.ProtectDomainList, .. preResult.Context.ProtectDomainList],
             },

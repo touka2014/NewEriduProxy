@@ -108,7 +108,8 @@ public class ProcessService : IDisposable
             }
             catch { }
 
-            await Task.Delay(100);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _process.WaitForExitAsync(timeout.Token);
         }
         catch (Exception ex)
         {

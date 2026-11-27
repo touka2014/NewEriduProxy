@@ -118,6 +118,89 @@ public static class FileUtils
         return true;
     }
 
+    public static async Task InstallCoreZipAsync(string fileName, string toPath, IEnumerable<string> executableNames)
+    {
+        // Stage the whole archive before changing any installed file.
+        var stage = Directory.CreateDirectory(Path.Combine(toPath, Guid.NewGuid().ToString("N"))).FullName;
+        var backups = Directory.CreateDirectory(Path.Combine(stage, "backups")).FullName;
+        var installed = new Stack<(string Target, string? Backup)>();
+        var cleanStage = true;
+        try
+        {
+            using (var archive = ZipFile.OpenRead(fileName))
+            {
+                foreach (var entry in archive.Entries)
+                {
+                    if (entry.Length == 0 || entry.Name.Contains("geo"))
+                    {
+                        continue;
+                    }
+                    var name = entry.Name;
+                    if (name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    {
+                        throw new InvalidDataException($"Invalid core archive filename: {name}");
+                    }
+                    entry.ExtractToFile(Path.Combine(stage, name));
+                }
+            }
+            if (!executableNames.Any(name => File.Exists(Path.Combine(stage, Utils.GetExeName(name)))))
+            {
+                throw new InvalidDataException("The core archive does not contain a supported executable.");
+            }
+            foreach (var source in Directory.GetFiles(stage))
+            {
+                var name = Path.GetFileName(source);
+                var target = Path.Combine(toPath, name);
+                var backup = File.Exists(target) ? Path.Combine(backups, name) : null;
+                for (var attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        if (backup == null)
+                        {
+                            File.Move(source, target);
+                        }
+                        else
+                        {
+                            File.Replace(source, target, backup);
+                        }
+                        break;
+                    }
+                    catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 32 or 33 && attempt < 20)
+                    {
+                        await Task.Delay(100);
+                    }
+                }
+                installed.Push((target, backup));
+            }
+        }
+        catch
+        {
+            // Keep backups on disk if rollback itself fails.
+            cleanStage = false;
+            while (installed.TryPop(out var item))
+            {
+                if (item.Backup != null)
+                {
+                    File.Move(item.Backup, item.Target, true);
+                }
+                else
+                {
+                    File.Delete(item.Target);
+                }
+            }
+            cleanStage = true;
+            throw;
+        }
+        finally
+        {
+            if (cleanStage)
+            {
+                Directory.Delete(stage, true);
+            }
+        }
+    }
+
     public static List<string>? GetFilesFromZip(string fileName)
     {
         if (!File.Exists(fileName))

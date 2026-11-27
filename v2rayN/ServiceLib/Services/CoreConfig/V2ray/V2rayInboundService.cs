@@ -61,6 +61,12 @@ public partial class CoreConfigV2rayService
                 }
             }
 
+            else if (context.RequireLoopbackInbound)
+            {
+                inbound.listen = Global.Loopback;
+                _coreConfig.inbounds.Add(inbound);
+            }
+
             if (context.IsTunEnabled)
             {
                 if (_config.TunModeItem.Mtu <= 0)

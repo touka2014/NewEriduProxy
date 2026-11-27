@@ -12,6 +12,7 @@ public record CoreConfigContext
     public FullConfigTemplateItem? FullConfigTemplate { get; init; } = new();
 
     // Optional per-process overrides used by parallel node instances.
+    public string? ParallelProfileId { get; init; }
     public int? LocalPortOverride { get; init; }
     public int? StatePortOverride { get; init; }
     public bool? AllowLanOverride { get; init; }
@@ -20,6 +21,9 @@ public record CoreConfigContext
 
     // Test ServerTestItem Map
     public Dictionary<string, string> ServerTestItemMap { get; init; } = new();
+
+    // The legacy TUN front end needs a SOCKS hop even when the public listener is disabled.
+    public bool RequireLoopbackInbound { get; init; }
 
     // TUN Compatibility
     public bool IsTunEnabled { get; init; } = false;

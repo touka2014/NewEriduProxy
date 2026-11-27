@@ -359,15 +359,32 @@ public static class ConfigHandler
     /// <returns>0 if successful</returns>
     public static async Task<int> RemoveServers(Config config, List<ProfileItem> indexes)
     {
-        var subid = "TempRemoveSubId";
-        foreach (var item in indexes)
+        var ids = indexes.Select(item => item.IndexId).ToHashSet();
+        if (ids.Count == 0)
         {
-            item.Subid = subid;
+            return 0;
         }
 
-        await SQLiteHelper.Instance.UpdateAllAsync(indexes);
-        await RemoveServersViaSubid(config, subid, false);
-
+        // Remove the identities first so a queued start cannot relaunch a deleted profile.
+        await SQLiteHelper.Instance.DeleteByIdsAsync<ProfileItem>(ids);
+        foreach (var id in ids)
+        {
+            await ParallelNodeManager.Instance.StopAsync(id);
+            var cachePath = Utils.GetBinPath($"cache-parallel-{Utils.GetMd5(id)}.db");
+            try
+            {
+                File.Delete(cachePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Logging.SaveLog("Unable to remove the deleted profile's sing-box cache", ex);
+            }
+        }
+        await ProfileExManager.Instance.RemoveAsync(ids);
+        foreach (var item in indexes.Where(item => item.ConfigType is EConfigType.Custom or EConfigType.Outbound))
+        {
+            File.Delete(Utils.GetConfigPath(item.Address));
+        }
         return 0;
     }
 
@@ -1107,7 +1124,7 @@ public static class ConfigHandler
         {
             return -1;
         }
-        var lstServerStat = (config.GuiItem.EnableStatistics ? StatisticsManager.Instance.ServerStat : null) ?? [];
+        var lstServerStat = StatisticsManager.Instance.ServerStat ?? [];
         var lstProfileExs = await ProfileExManager.Instance.GetProfileExs();
         var lstProfile = (from t in lstModel
                           join t2 in lstServerStat on t.IndexId equals t2.IndexId into t2b
@@ -2132,6 +2149,7 @@ public static class ConfigHandler
                     EConfigType.TUIC => await AddTuicServer(config, profileItem, false),
                     EConfigType.WireGuard => await AddWireguardServer(config, profileItem, false),
                     EConfigType.Anytls => await AddAnytlsServer(config, profileItem, false),
+                    EConfigType.MASQUE => await AddMasqueServer(config, profileItem, false),
                     EConfigType.Naive => await AddNaiveServer(config, profileItem, false),
                     EConfigType.PolicyGroup or EConfigType.ProxyChain => await AddServerCommon(config, profileItem, false),
                     EConfigType.Outbound => await AddCustomOutboundServer(config, profileItem, true, false),
@@ -2140,12 +2158,14 @@ public static class ConfigHandler
                 if (addStatus == 0)
                 {
                     counter++;
+                    _ = ProfileExManager.Instance.GetMixedPort(profileItem.IndexId);
                     lstAdd.Add(profileItem);
                 }
             }
             if (lstAdd.Count > 0)
             {
                 await SQLiteHelper.Instance.InsertAllAsync(lstAdd);
+                await ProfileExManager.Instance.SaveTo();
             }
             await SaveConfig(config);
             return counter;
@@ -2236,7 +2256,12 @@ public static class ConfigHandler
 
         if (counter > 0 && lstOriSub is { Count: > 0 })
         {
-            await RemoveServers(config, lstOriSub.Where(item => item.IsSub).ToList());
+            var removed = lstOriSub.Where(item => item.IsSub).ToList();
+            var previousIds = lstOriSub.Select(item => item.IndexId).ToHashSet();
+            var replacements = (await AppManager.Instance.ProfileItems(subid))!
+                .Where(item => item.IsSub && !previousIds.Contains(item.IndexId)).ToList();
+            await TransferListenerSettings(removed, replacements);
+            await RemoveServers(config, removed);
         }
 
         //Select active node
@@ -2251,7 +2276,7 @@ public static class ConfigHandler
         }
 
         //Keep the last traffic statistics
-        if (lstOriSub != null)
+        if (counter > 0 && lstOriSub != null)
         {
             var lstSub = await AppManager.Instance.ProfileItems(subid);
             foreach (var item in lstSub)
@@ -2265,6 +2290,29 @@ public static class ConfigHandler
         }
 
         return counter;
+    }
+
+    private static async Task TransferListenerSettings(List<ProfileItem> removed, List<ProfileItem> replacements)
+    {
+        // A shared name or host alone is insufficient to transfer permission to listen on the LAN.
+        var oldByName = removed.ToLookup(item => item.Remarks);
+        var newByName = replacements.ToLookup(item => item.Remarks);
+        var settings = (await ProfileExManager.Instance.GetProfileExs()).ToDictionary(item => item.IndexId);
+        foreach (var item in replacements)
+        {
+            var matches = oldByName[item.Remarks].Where(old => CompareProfileItem(old, item, true)).Take(2).ToList();
+            if (matches.Count != 1 || !settings.TryGetValue(matches[0].IndexId, out var previous)
+                || newByName[item.Remarks].Count(next => CompareProfileItem(next, item, true)) != 1)
+            {
+                continue;
+            }
+            if (previous.MixedPort is > 0 and < Global.MaxPort)
+            {
+                ProfileExManager.Instance.SetMixedPort(item.IndexId, previous.MixedPort);
+            }
+            ProfileExManager.Instance.SetAllowLan(item.IndexId, previous.AllowLan);
+        }
+        await ProfileExManager.Instance.SaveTo();
     }
 
     #endregion Batch add servers
@@ -2383,21 +2431,9 @@ public static class ConfigHandler
         {
             return -1;
         }
-        var customProfile = await SQLiteHelper.Instance.TableAsync<ProfileItem>().Where(t => t.Subid == subid && (t.ConfigType == EConfigType.Custom || t.ConfigType == EConfigType.Outbound)).ToListAsync();
-        if (isSub)
-        {
-            await SQLiteHelper.Instance.ExecuteAsync($"delete from ProfileItem where isSub = 1 and subid = '{subid}'");
-        }
-        else
-        {
-            await SQLiteHelper.Instance.ExecuteAsync($"delete from ProfileItem where subid = '{subid}'");
-        }
-        foreach (var item in customProfile)
-        {
-            File.Delete(Utils.GetConfigPath(item.Address));
-        }
-
-        return 0;
+        var profiles = await SQLiteHelper.Instance.TableAsync<ProfileItem>()
+            .Where(item => item.Subid == subid && (!isSub || item.IsSub)).ToListAsync();
+        return await RemoveServers(config, profiles);
     }
 
     /// <summary>

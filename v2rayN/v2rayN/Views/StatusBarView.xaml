@@ -74,13 +74,13 @@
                         Margin="{StaticResource MarginLeftRight8}"
                         VerticalAlignment="Center"
                         Style="{StaticResource StatusbarItem}"
-                        Text="Local mixed :20808" />
+                        x:Name="txtMainInboundLabel" />
                     <ToggleButton
                         x:Name="togEnableMainInbound"
                         Margin="{StaticResource Margin4}"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Center"
-                        AutomationProperties.Name="Enable local mixed port 20808" />
+                        AutomationProperties.LabeledBy="{Binding ElementName=txtMainInboundLabel}" />
                 </StackPanel>
 
                 <StackPanel

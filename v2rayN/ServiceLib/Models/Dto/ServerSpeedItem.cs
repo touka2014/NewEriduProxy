@@ -2,6 +2,8 @@ namespace ServiceLib.Models.Dto;
 
 public class ServerSpeedItem : ServerStatItem
 {
+    public bool IsParallel { get; set; }
+
     public long ProxyUp { get; set; }
 
     public long ProxyDown { get; set; }

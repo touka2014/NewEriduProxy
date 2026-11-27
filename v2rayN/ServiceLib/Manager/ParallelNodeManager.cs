@@ -2,7 +2,7 @@ namespace ServiceLib.Manager;
 
 public sealed class ParallelNodeManager
 {
-    private sealed record Runtime(ProcessService Process, ParallelStatisticsService Statistics, int MixedPort, int StatePort, bool AllowLan, string ConfigPath);
+    private sealed record Runtime(ECoreType CoreType, ProcessService Process, ParallelStatisticsService Statistics, int MixedPort, int StatePort, bool AllowLan, string ConfigPath);
 
     private static readonly Lazy<ParallelNodeManager> InstanceHolder = new(() => new());
     private readonly ConcurrentDictionary<string, Runtime> _runtimes = new();
@@ -31,7 +31,7 @@ public sealed class ParallelNodeManager
         {
             return _runtimes.TryGetValue(indexId, out var runtime) && !runtime.Process.HasExited;
         }
-        catch (ObjectDisposedException)
+        catch (InvalidOperationException)
         {
             return false;
         }
@@ -41,13 +41,44 @@ public sealed class ParallelNodeManager
 
     public async Task<RetResult> StartAsync(ProfileItem node, int mixedPort, bool allowLan)
     {
-        var ret = new RetResult();
-        string? generatedConfigPath = null;
-        var keepGeneratedConfig = false;
         await _gate.WaitAsync();
         try
         {
-            if (node == null || node.IndexId.IsNullOrEmpty())
+            return await StartCoreAsync(node?.IndexId, mixedPort, allowLan, false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<RetResult?> RestartIfRunningAsync(string indexId)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (!_runtimes.TryGetValue(indexId, out var runtime) || runtime.Process.HasExited)
+            {
+                return null;
+            }
+            return await StartCoreAsync(indexId, runtime.MixedPort, runtime.AllowLan, true);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private async Task<RetResult> StartCoreAsync(string? indexId, int mixedPort, bool allowLan, bool restart)
+    {
+        var ret = new RetResult();
+        string? generatedConfigPath = null;
+        var keepGeneratedConfig = false;
+        try
+        {
+            // Re-read the selection after acquiring the gate. Subscription updates replace profile IDs.
+            var node = await AppManager.Instance.GetProfileItem(indexId);
+            if (node == null)
             {
                 ret.Msg = ResUI.PleaseSelectServer;
                 return ret;
@@ -63,25 +94,19 @@ public sealed class ParallelNodeManager
                 return ret;
             }
             if (_runtimes.TryGetValue(node.IndexId, out var current) && !current.Process.HasExited
-                && current.MixedPort == mixedPort && current.AllowLan == allowLan)
+                && !restart && current.MixedPort == mixedPort && current.AllowLan == allowLan)
             {
                 ret.Success = true;
                 ret.Msg = $"{node.Remarks} is already running on {(current.AllowLan ? "0.0.0.0" : "127.0.0.1")}:{current.MixedPort}";
                 return ret;
             }
-            if (current != null && _runtimes.TryRemove(node.IndexId, out var stale))
+            if (current != null)
             {
-                stale.Statistics.Dispose();
-                if (!stale.Process.HasExited)
-                {
-                    await stale.Process.StopAsync();
-                }
-                stale.Process.Dispose();
+                await StopCoreAsync(node.IndexId);
             }
-            if (_runtimes.Any(x => x.Key != node.IndexId && x.Value.MixedPort == mixedPort && !x.Value.Process.HasExited)
-                || IsPortInUse(mixedPort))
+            if (ProfileExManager.Instance.IsReservedMixedPort(node.IndexId, mixedPort) || IsPortInUse(mixedPort))
             {
-                ret.Msg = $"Port {mixedPort} is already in use";
+                ret.Msg = $"Port {mixedPort} is already in use or reserved";
                 return ret;
             }
 
@@ -106,11 +131,17 @@ public sealed class ParallelNodeManager
                 return ret;
             }
 
+            if (builderResult.Context.FullConfigTemplate is { Enabled: true, Config: { Length: > 0 } })
+            {
+                ret.Msg = "Parallel start requires generated listeners. A full configuration template is active for this core.";
+                return ret;
+            }
+
             var statePort = GetFreeStatePort(mixedPort);
             var context = builderResult.Context with
             {
-                AppConfig = appConfig,
                 IsTunEnabled = false,
+                ParallelProfileId = node.IndexId,
                 LocalPortOverride = mixedPort,
                 StatePortOverride = statePort,
                 AllowLanOverride = allowLan
@@ -137,12 +168,16 @@ public sealed class ParallelNodeManager
                     Publish(node.IndexId, mixedPort, true, update.ProxyUp, update.ProxyDown, "Running");
                     await StatisticsManager.Instance.UpdateParallelServerStat(update);
                 });
-            _runtimes[node.IndexId] = new Runtime(process, statistics, mixedPort, statePort, allowLan, configPath);
+            var runtime = new Runtime(context.RunCoreType, process, statistics, mixedPort, statePort, allowLan, configPath);
+            _runtimes[node.IndexId] = runtime;
             keepGeneratedConfig = true;
             ProfileExManager.Instance.SetMixedPort(node.IndexId, mixedPort);
-            ProfileExManager.Instance.SetAllowLan(node.IndexId, allowLan);
+            if (!restart)
+            {
+                ProfileExManager.Instance.SetAllowLan(node.IndexId, allowLan);
+            }
             Publish(node.IndexId, mixedPort, true, 0, 0, "Running");
-            _ = MonitorAsync(node.IndexId);
+            _ = MonitorAsync(node.IndexId, runtime);
 
             ret.Success = true;
             ret.Msg = $"{node.Remarks} started: mixed://{(allowLan ? "0.0.0.0" : "127.0.0.1")}:{mixedPort}";
@@ -160,7 +195,6 @@ public sealed class ParallelNodeManager
             {
                 TryDeleteConfig(generatedConfigPath);
             }
-            _gate.Release();
         }
     }
 
@@ -177,17 +211,17 @@ public sealed class ParallelNodeManager
         }
     }
 
-    private async Task StopCoreAsync(string indexId)
+    private async Task StopCoreAsync(string indexId, string message = "Stopped")
     {
         if (!_runtimes.TryRemove(indexId, out var runtime))
         {
             return;
         }
-        runtime.Statistics.Dispose();
+        await runtime.Statistics.DisposeAsync();
         await runtime.Process.StopAsync();
         runtime.Process.Dispose();
         TryDeleteConfig(runtime.ConfigPath);
-        Publish(indexId, runtime.MixedPort, false, 0, 0, "Stopped");
+        Publish(indexId, runtime.MixedPort, false, 0, 0, message);
     }
 
     public async Task StopAllAsync()
@@ -206,43 +240,56 @@ public sealed class ParallelNodeManager
         }
     }
 
-    private async Task MonitorAsync(string indexId)
+    private async Task MonitorAsync(string indexId, Runtime expected)
     {
-        while (_runtimes.TryGetValue(indexId, out var runtime))
+        while (true)
         {
             await Task.Delay(1500);
-            if (!_runtimes.TryGetValue(indexId, out runtime))
-            {
-                break;
-            }
-            bool hasExited;
+            await _gate.WaitAsync();
             try
             {
-                hasExited = runtime.Process.HasExited;
+                if (!_runtimes.TryGetValue(indexId, out var current) || !ReferenceEquals(current, expected))
+                {
+                    return;
+                }
+                if (expected.Process.HasExited)
+                {
+                    await StopCoreAsync(indexId, "Core exited");
+                    return;
+                }
             }
-            catch (ObjectDisposedException)
+            finally
             {
-                break;
+                _gate.Release();
             }
-            if (!hasExited)
+        }
+    }
+
+    public async Task UpgradeCoresAsync(HashSet<ECoreType> types, Func<Task> upgrade)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            foreach (var (id, runtime) in _runtimes)
             {
-                continue;
+                if (types.Contains(runtime.CoreType))
+                {
+                    await StopCoreAsync(id);
+                }
             }
-            if (_runtimes.TryRemove(indexId, out runtime))
-            {
-                runtime.Statistics.Dispose();
-                runtime.Process.Dispose();
-                TryDeleteConfig(runtime.ConfigPath);
-                Publish(indexId, runtime.MixedPort, false, 0, 0, "Core exited");
-            }
-            break;
+            await upgrade();
+        }
+        finally
+        {
+            _gate.Release();
         }
     }
 
     private int GetFreeStatePort(int mixedPort)
     {
         var candidate = 32000;
-        while (candidate == mixedPort || _runtimes.Values.Any(x => x.StatePort == candidate) || IsPortInUse(candidate))
+        while (candidate == mixedPort || _runtimes.Values.Any(x => x.StatePort == candidate)
+            || ProfileExManager.Instance.IsReservedMixedPort(string.Empty, candidate) || IsPortInUse(candidate))
         {
             candidate++;
         }
