@@ -7,6 +7,7 @@ namespace v2rayN.Desktop.Views;
 
 public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
 {
+    private readonly (DataGridColumn Column, DataGridLength Width)[] _defaultColumns;
     private static Config _config;
     private static readonly string _tag = "ProfilesView";
     private bool _isDndRegistered = false;
@@ -14,6 +15,7 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
     public ProfilesView()
     {
         InitializeComponent();
+        _defaultColumns = lstProfiles.Columns.Select(column => (column, column.Width)).ToArray();
 
         _config = AppManager.Instance.Config;
 
@@ -368,6 +370,22 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
 
     #region UI
 
+    private async void RestoreDefaultColumns_Click(object? sender, RoutedEventArgs e)
+    {
+        for (var i = 0; i < _defaultColumns.Length; i++)
+        {
+            var (column, width) = _defaultColumns[i];
+            column.DisplayIndex = i;
+            column.Width = width;
+            column.IsVisible = true;
+        }
+        ApplyIpInfoVisibility();
+        lstProfiles.FrozenColumnCount = 2;
+        _config.UiItem.FrozenColumnCount = lstProfiles.FrozenColumnCount;
+        _config.UiItem.MainColumnItem.Clear();
+        await ConfigHandler.SaveConfig(_config);
+    }
+
     private void RestoreUI()
     {
         try
@@ -400,10 +418,6 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
                                 item2.DisplayIndex = displayIndex++;
                             }
                         }
-                        if (item.Name.Equals("IpInfo", StringComparison.CurrentCultureIgnoreCase))
-                        {
-                            item2.IsVisible = _config.SpeedTestItem.IPAPIUrl.IsNotEmpty() && !_config.UiItem.HideColumnIpInfo;
-                        }
                     }
                 }
             }
@@ -417,6 +431,7 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
                 }
             }
             lstProfiles.FrozenColumnCount = _config.UiItem.FrozenColumnCount ?? 0;
+            ApplyIpInfoVisibility();
         }
         catch (Exception ex)
         {
@@ -437,6 +452,12 @@ public partial class ProfilesView : ReactiveUserControl<ProfilesViewModel>
         {
             // Ignore
         }
+    }
+
+    private void ApplyIpInfoVisibility()
+    {
+        var column = lstProfiles.Columns.First(c => Equals(c.Tag, "IpInfo"));
+        column.IsVisible = _config.SpeedTestItem.IPAPIUrl.IsNotEmpty() && !_config.UiItem.HideColumnIpInfo;
     }
 
     private void StorageUI()

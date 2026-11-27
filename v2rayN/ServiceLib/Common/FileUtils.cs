@@ -140,7 +140,7 @@ public static class FileUtils
                     {
                         throw new InvalidDataException($"Invalid core archive filename: {name}");
                     }
-                    entry.ExtractToFile(Path.Combine(stage, name));
+                    entry.ExtractToFile(Path.Combine(stage, name), overwrite: true);
                 }
             }
             if (!executableNames.Any(name => File.Exists(Path.Combine(stage, Utils.GetExeName(name)))))
@@ -166,7 +166,8 @@ public static class FileUtils
                         }
                         break;
                     }
-                    catch (IOException ex) when (OperatingSystem.IsWindows() && (ex.HResult & 0xffff) is 32 or 33 && attempt < 20)
+                    catch (Exception ex) when (OperatingSystem.IsWindows() && attempt < 20
+                        && (ex is UnauthorizedAccessException || ex is IOException && (ex.HResult & 0xffff) is 32 or 33))
                     {
                         await Task.Delay(100);
                     }

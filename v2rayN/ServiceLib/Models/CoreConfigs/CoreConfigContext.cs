@@ -3,6 +3,8 @@ namespace ServiceLib.Models.CoreConfigs;
 public record CoreConfigContext
 {
     public required ProfileItem Node { get; init; }
+    // Subscription chains can replace Node with a synthetic profile during resolution.
+    public string? SourceProfileId { get; init; }
     public required ECoreType RunCoreType { get; init; }
     public RoutingItem? RoutingItem { get; init; }
     public DNSItem? RawDnsItem { get; init; }

@@ -51,6 +51,81 @@ public class ParallelListenerRegressionTests
     }
 
     [Test]
+    [Arguments(0, true)]
+    [Arguments(255, false)]
+    public async Task SocksReadinessWaitsForASlowFragmentedGreeting(int method, bool ready)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var check = ConnectionHandler.WaitForSocksPort(((IPEndPoint)listener.LocalEndpoint).Port,
+            retry: false, cancellationToken: timeout.Token);
+        using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+        var stream = client.GetStream();
+        var greeting = new byte[3];
+        await stream.ReadExactlyAsync(greeting, timeout.Token);
+        await Task.Delay(100, timeout.Token);
+        await stream.WriteAsync(new byte[] { 5 }, timeout.Token);
+        await Task.Delay(25, timeout.Token);
+        await stream.WriteAsync(new byte[] { (byte)method }, timeout.Token);
+        await (await check).Should().BeEqualTo(ready);
+    }
+
+    [Test]
+    public async Task CoreZipInstallsLastDuplicateAndRetriesTransientAccessDenial()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        var name = Utils.GetExeName("xray");
+        var exe = Path.Combine(directory.FullName, name);
+        try
+        {
+            var archivePath = Path.Combine(directory.FullName, "core.zip");
+            await File.WriteAllTextAsync(exe, "previous");
+            using (var archive = System.IO.Compression.ZipFile.Open(archivePath, System.IO.Compression.ZipArchiveMode.Create))
+            {
+                foreach (var folder in new[] { "first", "last" })
+                {
+                    using var writer = new StreamWriter(archive.CreateEntry($"{folder}/{name}").Open());
+                    writer.Write(folder);
+                }
+            }
+            if (OperatingSystem.IsWindows())
+            {
+                File.SetAttributes(exe, FileAttributes.ReadOnly);
+            }
+            var install = FileUtils.InstallCoreZipAsync(archivePath, directory.FullName, ["xray"]);
+            if (OperatingSystem.IsWindows())
+            {
+                // The first replace hit the read-only target and yielded for the bounded retry.
+                await install.IsCompleted.Should().BeFalse();
+                File.SetAttributes(exe, FileAttributes.Normal);
+            }
+            await install;
+            await (await File.ReadAllTextAsync(exe)).Should().BeEqualTo("last");
+            await File.Exists(archivePath).Should().BeTrue();
+            await directory.GetDirectories().Length.Should().BeEqualTo(0);
+            if (OperatingSystem.IsWindows())
+            {
+                await File.WriteAllTextAsync(exe, "installed");
+                File.SetAttributes(exe, FileAttributes.ReadOnly);
+                await Assert.That(() => FileUtils.InstallCoreZipAsync(archivePath, directory.FullName, ["xray"])
+                    .WaitAsync(TimeSpan.FromSeconds(8))).Throws<UnauthorizedAccessException>();
+                await (await File.ReadAllTextAsync(exe)).Should().BeEqualTo("installed");
+                await File.Exists(archivePath).Should().BeTrue();
+                await directory.GetDirectories().Length.Should().BeEqualTo(0);
+            }
+        }
+        finally
+        {
+            if (File.Exists(exe))
+            {
+                File.SetAttributes(exe, FileAttributes.Normal);
+            }
+            directory.Delete(true);
+        }
+    }
+
+    [Test]
     public async Task StableUpdateCheckHandlesAPrereleaseOnlyFork()
     {
         using var handler = new ReleaseHandler();

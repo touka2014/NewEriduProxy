@@ -15,7 +15,9 @@ using ServiceLib.Events;
 using ServiceLib.Handler;
 using ServiceLib.Helper;
 using ServiceLib.Manager;
+using ServiceLib.Models.CoreConfigs;
 using ServiceLib.Models.Dto;
+using ServiceLib.Services;
 using ServiceLib.Models.Entities;
 
 // This executable owns a separate portable data directory and uses synthetic nodes only.
@@ -91,7 +93,7 @@ Require(ports.All(port => port >= 40000 && port <= 48999), "Stay within the pref
 
 try
 {
-    await CheckLegacyTunHop();
+    await CheckMainRoutes();
     for (var i = 0; i < nodes.Length; i++)
     {
         var result = await ParallelNodeManager.Instance.StartAsync(nodes[i], assignments[nodes[i].IndexId], i % 2 == 1);
@@ -158,13 +160,18 @@ try
     var replace = nodes[1];
     var port = assignments[replace.IndexId];
     var oldConfigPaths = Directory.GetFiles(Utils.GetBinConfigPath(), "configParallel*.json");
-    var failed = await manager.StartAsync(replace, assignments[nodes[2].IndexId], true);
-    Require(!failed.Success && !manager.IsRunning(replace.IndexId) && !IsListening(port)
-        && !lastStatus[replace.IndexId].IsRunning && lastStatus[replace.IndexId].UploadSpeed == 0,
-        "Failed rebind stops the original listener and clears live status");
-    Require(oldConfigPaths.Count(File.Exists) == oldConfigPaths.Length - 1
-        && ProfileExManager.Instance.GetMixedPort(replace.IndexId) == port,
-        "Failed rebind removes its config and keeps the saved port");
+    foreach (var occupied in new[] { assignments[nodes[0].IndexId], upstream.Port })
+    {
+        var failed = await manager.StartAsync(replace, occupied, true);
+        Require(!failed.Success && manager.IsRunning(replace.IndexId) && lastStatus[replace.IndexId].IsRunning
+            && await ConnectionHandler.WaitForSocksPort(port, retry: false) && oldConfigPaths.All(File.Exists)
+            && ProfileExManager.Instance.GetMixedPort(replace.IndexId) == port,
+            $"A reserved or occupied replacement port {occupied} leaves the old listener serving");
+    }
+    using var probe = new TcpListener(IPAddress.Loopback, 0);
+    probe.Start();
+    var newPort = ((IPEndPoint)probe.LocalEndpoint).Port;
+    probe.Stop();
     var template = new FullConfigTemplateItem
     {
         Id = "smoke-template", CoreType = ECoreType.Xray, Enabled = true, Config = """{"inbounds":[]}"""
@@ -172,15 +179,44 @@ try
     await SQLiteHelper.Instance.ReplaceAsync(template);
     try
     {
-        var templated = await manager.StartAsync(replace, port, true);
-        Require(!templated.Success && templated.Msg.Contains("template") && !IsListening(port),
-            "An incompatible full template cannot launch a listener with unexpected bindings");
+        var templated = await manager.StartAsync(replace, newPort, true);
+        Require(!templated.Success && templated.Msg.Contains("template") && templated.Msg.Contains("Xray")
+            && await ConnectionHandler.WaitForSocksPort(port, retry: false) && oldConfigPaths.All(File.Exists),
+            "A different-port template conflict identifies the core and preserves the old listener");
+        var other = nodes[2].WithIndex("smoke-other-template-core");
+        await SQLiteHelper.Instance.InsertAsync(other);
+        Require((await manager.StartAsync(other, newPort, false)).Success,
+            "An Xray template allows a new sing-box parallel listener");
+        await manager.StopAsync(other.IndexId);
+        await ConfigHandler.RemoveServers(config, [other]);
+
+        templated = await manager.StartAsync(replace, port, false);
+        Require(!templated.Success && !manager.IsRunning(replace.IndexId) && !IsListening(port)
+            && !lastStatus[replace.IndexId].IsRunning && lastStatus[replace.IndexId].UploadSpeed == 0
+            && oldConfigPaths.Count(File.Exists) == oldConfigPaths.Length - 1
+            && ProfileExManager.Instance.GetMixedPort(replace.IndexId) == port,
+            "A same-port LAN rebind stops first and preserves the saved port if validation fails");
     }
     finally
     {
         await SQLiteHelper.Instance.DeleteAsync(template);
     }
-    Require((await manager.StartAsync(replace, port, true)).Success, "Restart after correcting a port conflict");
+    Require((await manager.StartAsync(replace, newPort, true)).Success, "Restart after removing the template");
+    Require((await manager.StartAsync(replace, port, true)).Success && IsListening(port) && !IsListening(newPort),
+        "A successful different-port rebind retires its old listener");
+
+    foreach (var unsupported in new[] { ECoreType.v2fly, ECoreType.v2fly_v5 })
+    {
+        var candidate = nodes[0].WithIndex($"smoke-{unsupported}");
+        candidate.CoreType = unsupported;
+        await SQLiteHelper.Instance.InsertAsync(candidate);
+        var declined = await manager.StartAsync(candidate, newPort, false);
+        Require(!declined.Success && declined.Msg.Contains(unsupported.ToString()) && !IsListening(newPort),
+            $"Decline parallel start for {unsupported} with an actionable message");
+    }
+    Require((await manager.StartAsync(replace, port, false)).Success &&
+        IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(e => e.Port == port && e.Address.Equals(IPAddress.Loopback)),
+        "A same-port LAN change rebinds the running listener to loopback");
     Require((await manager.RestartIfRunningAsync(replace.IndexId))?.Success == true, "Reapply an edited running profile");
     await Task.Delay(1800);
     Require(manager.IsRunning(replace.IndexId) && IsListening(port) && lastStatus[replace.IndexId].IsRunning,
@@ -236,7 +272,7 @@ Require(ports.All(port => !IsListening(port)), "Stop all listeners");
 Require(Directory.GetFiles(Utils.GetBinConfigPath(), "configParallel*.json").Length == 0, "Remove temporary parallel configurations");
 Console.WriteLine("Runtime smoke checks passed.");
 
-async Task CheckLegacyTunHop()
+async Task CheckMainRoutes()
 {
     var inbound = config.Inbound[0];
     using var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -245,9 +281,35 @@ async Task CheckLegacyTunHop()
     probe.Stop();
     inbound.AllowLANConn = true;
     inbound.SecondLocalPortEnabled = true;
-    config.TunModeItem.EnableTun = true;
+    var legacy = config.TunModeItem.EnableLegacyProtect;
+    var pingUrl = config.SpeedTestItem.SpeedPingTestUrl;
+    var ipUrl = config.SpeedTestItem.IPAPIUrl;
     try
     {
+        var idle = await CoreConfigContextBuilder.BuildAll(config, nodes[0]);
+        Require(MainCoreRoute.FromContexts(idle.MainResult.Context, null) == null,
+            "Ordinary main core without public inbound or TUN has no availability probe");
+        Require((await ConnectionHandler.RunAvailabilityCheck().WaitAsync(TimeSpan.FromSeconds(1))).Time < 0,
+            "An idle availability check returns immediately");
+        Require(await DownloadService.CheckProxy(true).WaitAsync(TimeSpan.FromSeconds(1)) == null,
+            "A disabled main listener without a hop skips the download proxy wait");
+        config.TunModeItem.EnableTun = true;
+        config.TunModeItem.EnableLegacyProtect = false;
+        foreach (var node in new[] { nodes[0], nodes[2] })
+        {
+            var native = await CoreConfigContextBuilder.BuildAll(config, node);
+            var context = native.MainResult.Context;
+            var route = MainCoreRoute.FromContexts(context, native.PreSocksResult?.Context);
+            Require(native.Success && native.PreSocksResult == null && context.IsTunEnabled && route is { SocksPort: null } && route.ProfileId == node.IndexId,
+                $"{node.CoreType} native TUN selects OS routing for availability with the public port off");
+            var output = await CoreConfigHandler.GenerateClientConfig(context, null);
+            var inbounds = JsonNode.Parse(output.Data!.ToString()!)!["inbounds"]!.AsArray();
+            Require(inbounds.Any(x => (string?)(x?["protocol"] ?? x?["type"]) == "tun") &&
+                !inbounds.Any(x => (int?)(x?["port"] ?? x?["listen_port"]) == inbound.LocalPort),
+                $"{node.CoreType} generates a TUN inbound without a local mixed port");
+        }
+        await CheckOsRouteHttp();
+        config.TunModeItem.EnableLegacyProtect = true;
         var contexts = await CoreConfigContextBuilder.BuildAll(config, nodes[0]);
         var main = contexts.MainResult.Context;
         var front = contexts.PreSocksResult?.Context;
@@ -266,6 +328,9 @@ async Task CheckLegacyTunHop()
         var reply = new byte[2];
         await client.GetStream().ReadExactlyAsync(reply, timeout.Token);
         Require(reply.SequenceEqual(new byte[] { 5, 0 }), "Real Xray accepts the TUN front end's SOCKS greeting");
+        Require(CoreManager.Instance.ActiveRoute?.SocksPort == inbound.LocalPort
+            && (await DownloadService.CheckProxy(true))?.Address?.Port == inbound.LocalPort,
+            "The availability and download checks select the live private legacy hop");
         Require(Enumerable.Range(inbound.LocalPort, 3).All(p => ProfileExManager.Instance.IsReservedMixedPort("probe", p)),
             "Configured main, secondary and LAN ports are reserved even when disabled");
     }
@@ -276,7 +341,36 @@ async Task CheckLegacyTunHop()
         inbound.AllowLANConn = false;
         inbound.SecondLocalPortEnabled = false;
         config.TunModeItem.EnableTun = false;
+        config.TunModeItem.EnableLegacyProtect = legacy;
+        config.SpeedTestItem.SpeedPingTestUrl = pingUrl;
+        config.SpeedTestItem.IPAPIUrl = ipUrl;
     }
+}
+
+async Task CheckOsRouteHttp()
+{
+    using var server = new TcpListener(IPAddress.Loopback, 0);
+    server.Start();
+    var port = ((IPEndPoint)server.LocalEndpoint).Port;
+    config.SpeedTestItem.SpeedPingTestUrl = $"http://127.0.0.1:{port}/ping";
+    config.SpeedTestItem.IPAPIUrl = $"http://127.0.0.1:{port}/ip";
+    var check = ConnectionHandler.RunAvailabilityCheck(new MainCoreRoute(nodes[0].IndexId, null));
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+    foreach (var path in new[] { "/ping", "/ping", "/ip" })
+    {
+        using var client = await server.AcceptTcpClientAsync(timeout.Token);
+        var stream = client.GetStream();
+        using var reader = new StreamReader(stream, leaveOpen: true);
+        var request = await reader.ReadLineAsync(timeout.Token);
+        Require(request?.Split(' ')[1] == path, $"OS-routed availability requests {path}");
+        while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
+        await Task.Delay(15, timeout.Token);
+        var body = path == "/ip" ? """{"ip":"192.0.2.42","country_code":"SG"}""" : "ok";
+        var headers = $"HTTP/1.1 200 OK\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(headers + body), timeout.Token);
+    }
+    var result = await check.WaitAsync(timeout.Token);
+    Require(result.Time > 0 && result.Ip.Contains("192.0.2.42"), "Both latency and exit IP use the OS route");
 }
 
 async Task CheckSubscriptionReplacement()

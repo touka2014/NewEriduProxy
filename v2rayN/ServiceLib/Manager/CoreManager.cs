@@ -15,6 +15,24 @@ public class CoreManager
     private ProcessService? _processService;
     private ProcessService? _processPreService;
     private readonly SemaphoreSlim _mainGate = new(1, 1);
+    private volatile MainCoreRoute? _activeRoute;
+    public MainCoreRoute? ActiveRoute
+    {
+        get
+        {
+            var route = _activeRoute;
+            try
+            {
+                return route != null && _processService is { HasExited: false } && _processPreService is not { HasExited: true }
+                    ? route : null;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
+    }
+
     private bool _linuxSudo = false;
     private Func<bool, string, Task>? _updateFunc;
     private const string _tag = "CoreHandler";
@@ -98,6 +116,7 @@ public class CoreManager
             return;
         }
 
+        var route = MainCoreRoute.FromContexts(mainContext, preContext);
         var node = mainContext.Node;
         var fileName = Utils.GetBinConfigPath(Global.CoreConfigFileName);
         var result = await CoreConfigHandler.GenerateClientConfig(mainContext, fileName);
@@ -130,8 +149,9 @@ public class CoreManager
 
         AppManager.Instance.RunningCoreType = preContext?.RunCoreType ?? mainContext.RunCoreType;
 
-        if (_processService != null)
+        if (_processService != null && (preContext == null || _processPreService != null))
         {
+            _activeRoute = route;
             await UpdateFunc(true, $"{node.GetSummary()}");
         }
     }
@@ -192,6 +212,7 @@ public class CoreManager
 
     public async Task CoreStop()
     {
+        _activeRoute = null;
         try
         {
             if (_linuxSudo)
@@ -262,42 +283,8 @@ public class CoreManager
         await _updateFunc?.Invoke(notify, msg);
     }
 
-    private static async Task<bool> WaitForProxyPort(int port, ProcessService process)
-    {
-        using var rootCts = new CancellationTokenSource(Global.LocalFetch);
-        var rootToken = rootCts.Token;
-
-        // SOCKS5 client greeting: VER=5, NMETHODS=1, METHOD=0x00 (no auth)
-        ReadOnlyMemory<byte> greeting = new byte[] { 0x05, 0x01, 0x00 };
-        var buf = new byte[2];
-
-        while (!rootToken.IsCancellationRequested && !process.HasExited)
-        {
-            using var tcp = new TcpClient();
-            using var attemptCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(rootToken, attemptCts.Token);
-            var linkedToken = linkedCts.Token;
-            try
-            {
-                await tcp.ConnectAsync(Global.Loopback, port, linkedToken);
-                var stream = tcp.GetStream();
-
-                await stream.WriteAsync(greeting, linkedToken);
-
-                await stream.ReadExactlyAsync(buf, linkedToken);
-                if (buf[0] == 0x05 && buf[1] == 0x00)
-                {
-                    return !process.HasExited;
-                }
-            }
-            catch (Exception ex) when (ex is OperationCanceledException or SocketException or IOException)
-            {
-                // The listener can accept TCP before it is ready to negotiate SOCKS.
-            }
-            await Task.Delay(50);
-        }
-        return false;
-    }
+    private static Task<bool> WaitForProxyPort(int port, ProcessService process)
+        => ConnectionHandler.WaitForSocksPort(port, () => !process.HasExited);
 
     #endregion Private
 

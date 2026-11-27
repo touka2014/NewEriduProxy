@@ -294,6 +294,8 @@
                                 Height="{StaticResource MenuItemHeight}"
                                 Header="{x:Static resx:ResUI.menuGenRegionGroup}" />
                         </MenuItem>
+                        <Separator />
+                        <MenuItem Header="Restore default column layout" Click="RestoreDefaultColumns_Click" />
                     </ContextMenu>
                 </DataGrid.ContextMenu>
                 <DataGrid.Resources>

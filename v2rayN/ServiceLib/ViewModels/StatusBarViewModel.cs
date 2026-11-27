@@ -328,25 +328,29 @@ public partial class StatusBarViewModel : MyReactiveObject
 
     public async Task<AvailabilityCheckResult?> TestServerAvailability()
     {
-        var item = await ConfigHandler.GetDefaultServer(_config);
-        if (item == null)
+        var route = CoreManager.Instance.ActiveRoute;
+        if (route == null || route.ProfileId != _config.IndexId)
+        {
+            await TestServerAvailabilitySub(string.Empty);
+            return null;
+        }
+        await TestServerAvailabilitySub(ResUI.Speedtesting);
+
+        var result = await Task.Run(() => ConnectionHandler.RunAvailabilityCheck(route));
+        if (!ReferenceEquals(route, CoreManager.Instance.ActiveRoute) || route.ProfileId != _config.IndexId)
         {
             return null;
         }
-
-        await TestServerAvailabilitySub(ResUI.Speedtesting);
-
-        var result = await Task.Run(ConnectionHandler.RunAvailabilityCheck);
         var msg = string.Format(ResUI.TestMeOutput, result.Time, result.Ip);
 
         var ip = result.GetValidIp();
         if (ip.IsNotEmpty())
         {
-            ProfileExManager.Instance.SetTestIpInfo(item.IndexId, ip);
+            ProfileExManager.Instance.SetTestIpInfo(route.ProfileId, ip);
         }
         if (result.Time > 0)
         {
-            ProfileExManager.Instance.SetTestDelay(item.IndexId, result.Time);
+            ProfileExManager.Instance.SetTestDelay(route.ProfileId, result.Time);
         }
 
         NoticeManager.Instance.SendMessageEx(msg);

@@ -100,13 +100,20 @@ public sealed class ParallelNodeManager
                 ret.Msg = $"{node.Remarks} is already running on {(current.AllowLan ? "0.0.0.0" : "127.0.0.1")}:{current.MixedPort}";
                 return ret;
             }
-            if (current != null)
+            if (current?.MixedPort == mixedPort)
             {
                 await StopCoreAsync(node.IndexId);
             }
             if (ProfileExManager.Instance.IsReservedMixedPort(node.IndexId, mixedPort) || IsPortInUse(mixedPort))
             {
                 ret.Msg = $"Port {mixedPort} is already in use or reserved";
+                return ret;
+            }
+
+            var coreType = AppManager.Instance.GetCoreType(node, node.ConfigType);
+            if (coreType is not (ECoreType.Xray or ECoreType.sing_box))
+            {
+                ret.Msg = $"Core {coreType} does not support parallel instances. Use Xray or sing-box.";
                 return ret;
             }
 
@@ -125,15 +132,10 @@ public sealed class ParallelNodeManager
                 ret.Msg = string.Join(Environment.NewLine, builderResult.ValidatorResult.Errors);
                 return ret;
             }
-            if (builderResult.Context.RunCoreType is not (ECoreType.Xray or ECoreType.v2fly or ECoreType.v2fly_v5 or ECoreType.sing_box))
-            {
-                ret.Msg = $"Core {builderResult.Context.RunCoreType} does not support parallel instances";
-                return ret;
-            }
 
             if (builderResult.Context.FullConfigTemplate is { Enabled: true, Config: { Length: > 0 } })
             {
-                ret.Msg = "Parallel start requires generated listeners. A full configuration template is active for this core.";
+                ret.Msg = $"Parallel start requires generated listeners. A full configuration template is active for {coreType}.";
                 return ret;
             }
 
@@ -155,6 +157,10 @@ public sealed class ParallelNodeManager
                 return generateResult;
             }
 
+            if (current != null && current.MixedPort != mixedPort)
+            {
+                await StopCoreAsync(node.IndexId);
+            }
             var process = await CoreManager.Instance.StartParallelCore(context, fileName);
             if (process == null)
             {

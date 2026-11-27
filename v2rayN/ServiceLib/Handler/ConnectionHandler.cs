@@ -7,39 +7,74 @@ public static class ConnectionHandler
     /// <summary>
     /// Runs ping and IP checks.
     /// </summary>
-    public static async Task<AvailabilityCheckResult> RunAvailabilityCheck()
-    {
-        var time = await GetRealPingTimeInfo();
-        var ip = time > 0 ? await GetIPInfo() : Global.None;
+    public static Task<AvailabilityCheckResult> RunAvailabilityCheck()
+        => CoreManager.Instance.ActiveRoute is { } route
+            ? RunAvailabilityCheck(route)
+            : Task.FromResult(new AvailabilityCheckResult(-1, Global.None));
 
-        return new AvailabilityCheckResult(time, ip);
-    }
-
-    /// <summary>
-    /// Gets IP information using the default local proxy.
-    /// </summary>
-    private static async Task<string?> GetIPInfo()
+    public static async Task<AvailabilityCheckResult> RunAvailabilityCheck(MainCoreRoute route)
     {
-        using var downloadHandle = new DownloadService
+        using var download = new DownloadService
         {
-            Handler = HttpClientHelper.CreateSocketsHttpHandler(true, new()),
+            Handler = route.SocksPort is int port
+                ? HttpClientHelper.CreateProxySocketsHttpHandler(port, new())
+                : HttpClientHelper.CreateSocketsHttpHandler(false, new()),
             DisposeHandler = true,
         };
-        var ipInfo = await GetIPInfo(downloadHandle);
-        return ipInfo?.ToString() ?? Global.None;
+        using var client = new HttpClient(download.Handler, disposeHandler: false);
+        var time = await GetRealPingTimeInfo(client);
+        var ip = time > 0 ? await GetIPInfo(download) : null;
+        return new AvailabilityCheckResult(time, ip?.ToString() ?? Global.None);
+    }
+
+    public static async Task<bool> WaitForSocksPort(int port, Func<bool>? isRunning = null,
+        bool retry = true, CancellationToken cancellationToken = default)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Global.LocalFetch);
+        var reply = new byte[2];
+        ReadOnlyMemory<byte> greeting = new byte[] { 5, 1, 0 };
+        while (!deadline.IsCancellationRequested && (isRunning?.Invoke() ?? true))
+        {
+            using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+            attempt.CancelAfter(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                using var tcp = new TcpClient();
+                await tcp.ConnectAsync(Global.Loopback, port, attempt.Token);
+                var stream = tcp.GetStream();
+                await stream.WriteAsync(greeting, attempt.Token);
+                await stream.ReadExactlyAsync(reply, attempt.Token);
+                if (reply[0] == 5 && reply[1] == 0)
+                {
+                    return isRunning?.Invoke() ?? true;
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or SocketException or IOException)
+            {
+                // The core may begin accepting connections before it can complete a SOCKS greeting.
+            }
+            if (!retry || deadline.IsCancellationRequested)
+            {
+                break;
+            }
+            await Task.Delay(50, cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+        return false;
     }
 
     /// <summary>
     /// Measures real ping time using configured test URL.
     /// </summary>
-    private static async Task<int> GetRealPingTimeInfo()
+    private static async Task<int> GetRealPingTimeInfo(HttpClient client)
     {
         var responseTime = -1;
         try
         {
             for (var i = 0; i < 2; i++)
             {
-                responseTime = await GetRealPingTime(true);
+                responseTime = await GetRealPingTime(client);
                 if (responseTime > 0)
                 {
                     break;
@@ -92,7 +127,7 @@ public static class ConnectionHandler
             for (var i = 0; i < 2; i++)
             {
                 var timer = Stopwatch.StartNew();
-                await client.GetAsync(url, linkedToken).ConfigureAwait(false);
+                using var response = await client.GetAsync(url, linkedToken).ConfigureAwait(false);
                 timer.Stop();
                 oneTime.Add((int)timer.Elapsed.TotalMilliseconds);
                 await Task.Delay(100, linkedToken);

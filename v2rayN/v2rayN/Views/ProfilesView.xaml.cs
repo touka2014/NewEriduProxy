@@ -9,12 +9,14 @@ namespace v2rayN.Views;
 
 public partial class ProfilesView
 {
+    private readonly (DataGridColumn Column, DataGridLength Width)[] _defaultColumns;
     private static Config _config;
     private static readonly string _tag = "ProfilesView";
 
     public ProfilesView()
     {
         InitializeComponent();
+        _defaultColumns = lstProfiles.Columns.Select(column => (column, column.Width)).ToArray();
         lstGroup.MaxHeight = Math.Floor(SystemParameters.WorkArea.Height * 0.20 / 40) * 40;
 
         _config = AppManager.Instance.Config;
@@ -334,6 +336,20 @@ public partial class ProfilesView
 
     #region UI
 
+    private async void RestoreDefaultColumns_Click(object sender, RoutedEventArgs e)
+    {
+        for (var i = 0; i < _defaultColumns.Length; i++)
+        {
+            var (column, width) = _defaultColumns[i];
+            column.DisplayIndex = i;
+            column.Width = width;
+            column.Visibility = Visibility.Visible;
+        }
+        ApplyIpInfoVisibility();
+        _config.UiItem.MainColumnItem.Clear();
+        await ConfigHandler.SaveConfig(_config);
+    }
+
     private void RestoreUI()
     {
         try
@@ -359,10 +375,6 @@ public partial class ProfilesView
                                 item2.DisplayIndex = displayIndex++;
                             }
                         }
-                        if (item.Name.Equals("IpInfo", StringComparison.CurrentCultureIgnoreCase))
-                        {
-                            item2.Visibility = _config.SpeedTestItem.IPAPIUrl.IsNotEmpty() && !_config.UiItem.HideColumnIpInfo ? Visibility.Visible : Visibility.Hidden;
-                        }
                     }
                 }
             }
@@ -371,11 +383,18 @@ public partial class ProfilesView
             colMixedPort.DisplayIndex = 2;
             colUploadSpeed.DisplayIndex = 3;
             colDownloadSpeed.DisplayIndex = 4;
+            ApplyIpInfoVisibility();
         }
         catch (Exception ex)
         {
             Logging.SaveLog(_tag, ex);
         }
+    }
+
+    private void ApplyIpInfoVisibility()
+    {
+        colIpInfo.Visibility = _config.SpeedTestItem.IPAPIUrl.IsNotEmpty() && !_config.UiItem.HideColumnIpInfo
+            ? Visibility.Visible : Visibility.Hidden;
     }
 
     private void StorageUI()

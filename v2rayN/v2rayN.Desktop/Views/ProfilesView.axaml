@@ -206,6 +206,8 @@
                             <MenuItem x:Name="menuGenGroupAllServer" Header="{x:Static resx:ResUI.menuAllServers}" />
                             <MenuItem x:Name="menuGenGroupRegionServer" Header="{x:Static resx:ResUI.menuGenRegionGroup}" />
                         </MenuItem>
+                        <Separator />
+                        <MenuItem Header="Restore default column layout" Click="RestoreDefaultColumns_Click" />
                     </ContextMenu>
                 </DataGrid.ContextMenu>
 

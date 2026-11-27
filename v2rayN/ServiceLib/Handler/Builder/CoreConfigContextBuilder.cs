@@ -38,6 +38,7 @@ public class CoreConfigContextBuilder
         var context = new CoreConfigContext
         {
             Node = node,
+            SourceProfileId = node.IndexId,
             RunCoreType = runCoreType,
             AllProxiesMap = [],
             AppConfig = config,
