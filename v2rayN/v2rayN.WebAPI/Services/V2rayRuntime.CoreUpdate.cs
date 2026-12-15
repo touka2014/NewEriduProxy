@@ -5,6 +5,7 @@ using ServiceLib;
 using ServiceLib.Common;
 using ServiceLib.Enums;
 using ServiceLib.Handler;
+using ServiceLib.Helper;
 using ServiceLib.Manager;
 using ServiceLib.Models.CoreConfigs;
 using ServiceLib.Models.Dto;
@@ -1235,35 +1236,11 @@ public sealed partial class V2rayRuntime
         {
             foreach (var name in names.Distinct(StringComparer.Ordinal))
             {
-                files.Add(GetManagedSrsPath(srsDirectory, type, name));
+                files.Add(SrsFileHelper.GetManagedSrsPath(srsDirectory, type, name));
             }
         }
 
         return files.OrderBy(path => path, StringComparerForPaths).ToArray();
-    }
-
-    private static string GetManagedSrsPath(string srsDirectory, string type, string name)
-    {
-        if (string.IsNullOrWhiteSpace(name)
-            || name is "." or ".."
-            || name.Contains('/')
-            || name.Contains('\\')
-            || name.Contains(':')
-            || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
-            || !string.Equals(name, name.TrimEnd(' ', '.'), StringComparison.Ordinal)
-            || Path.GetFileName(name) != name)
-        {
-            throw new InvalidDataException("A GeoFiles rule-set name is not a safe file name.");
-        }
-
-        var directory = Path.GetFullPath(srsDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var path = Path.GetFullPath(Path.Combine(directory, $"{type}-{name}.srs"));
-        if (!string.Equals(Path.GetDirectoryName(path), directory,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("A GeoFiles rule-set path escapes the managed rules directory.");
-        }
-        return path;
     }
 
     private static void AddPrefixedItems(IEnumerable<string>? items, string prefix, ICollection<string> output)
@@ -1271,7 +1248,7 @@ public sealed partial class V2rayRuntime
         if (items is null) return;
         foreach (var item in items)
         {
-            if (item.StartsWith(prefix, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(item) && item.StartsWith(prefix, StringComparison.Ordinal))
             {
                 output.Add(item[prefix.Length..]);
             }

@@ -467,7 +467,8 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         [
             .. geoipFiles.Distinct().Select(f => (type: "geoip", file: f))
                 .Concat(geoSiteFiles.Distinct().Select(f => (type: "geosite", file: f)))
-                .Select(item => GetSrsFileRequest(item.type, item.file)),
+                .Select(item => GetSrsFileRequest(item.type, item.file))
+                .OfType<FileDownloadRequest>(),
         ];
     }
 
@@ -480,7 +481,7 @@ public partial class UpdateService(DownloadService downloadService, Config confi
 
         foreach (var item in items)
         {
-            if (item.StartsWith(prefix))
+            if (!string.IsNullOrEmpty(item) && item.StartsWith(prefix))
             {
                 output.Add(item.Substring(prefix.Length));
             }
@@ -528,14 +529,19 @@ public partial class UpdateService(DownloadService downloadService, Config confi
         }
     }
 
-    private FileDownloadRequest GetSrsFileRequest(string type, string srsName)
+    private FileDownloadRequest? GetSrsFileRequest(string type, string srsName)
     {
-        var srsUrl = string.IsNullOrEmpty(_config.ConstItem.SrsSourceUrl)
+        if (!SrsFileHelper.TryGetManagedSrsPath(Utils.GetBinPath("srss"), type, srsName, out var targetPath))
+        {
+            Logging.SaveLog(_tag, new InvalidDataException($"Skipping unsafe SRS rule-set name '{srsName}' for type '{type}'."));
+            return null;
+        }
+
+        var srsUrl = string.IsNullOrEmpty(_config?.ConstItem?.SrsSourceUrl)
                         ? Global.SingboxRulesetUrl
                         : _config.ConstItem.SrsSourceUrl;
 
         var fileName = $"{type}-{srsName}.srs";
-        var targetPath = Path.Combine(Utils.GetBinPath("srss"), fileName);
         var url = string.Format(srsUrl, type, $"{type}-{srsName}", srsName);
 
         return new FileDownloadRequest()
