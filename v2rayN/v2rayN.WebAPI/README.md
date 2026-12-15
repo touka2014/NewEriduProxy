@@ -133,12 +133,13 @@ bash Scripts/verify.sh
 and exercises API ZIP/self-update package boundaries and real different-layout Linux update,
 rollback and invalid-executable rejection. Integration tests live under `Tests/Integration/`
 (security defaults, release packaging dry-run, full-ZIP runtime, native update regression, and
-the Windows smoke: `Test-Windows.ps1 -Mode startup|update`). The independent `build-WebAPI.yml`
-workflow runs these checks, Windows x64/ARM64 build/startup smoke (the self-update
-replacement/rollback smoke stays on win-x64), native Linux builds, and Linux container builds on
-relevant PRs and pushes to `master`; it can also be dispatched manually or called by a release
-workflow. Releases include Linux x64/ARM64/RISC-V 64/LoongArch 64 and Windows x64/ARM64 packages;
-Linux containers are built for amd64 and arm64.
+the Windows smoke test in `Test-Windows.ps1 -Mode startup|update`).
+
+New Eridu Proxy ships the Windows desktop client. Run the Web API tests from the repository root.
+
+```sh
+dotnet test --project v2rayN/v2rayN.WebAPI/Tests/v2rayN.WebAPI.Tests.csproj -c Release
+```
 
 `Tests/Integration/test-native-update-identity.py <previous-publish-dir> <candidate-publish-dir>`
 additionally exercises real native helper replacement and health-mismatch rollback with two

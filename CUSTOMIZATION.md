@@ -10,18 +10,20 @@ The `new-eridu-proxy` branch extends v2rayN with parallel multi-node proxy opera
 4. The server list continuously reports status, live upload, live download, daily traffic, and lifetime traffic.
 5. Use **Stop selected** or **Stop all** to terminate the corresponding processes.
 
-The traditional main mixed inbound uses port `20808` and has a dedicated status-bar switch. It is disabled by default, and existing configurations that still use the upstream default of `10808` are migrated automatically. Parallel nodes do not change the system proxy. Xray, v2fly, v2fly v5, and sing-box nodes support parallel operation. Full custom configurations are excluded because their inbound and statistics endpoints cannot be rewritten safely.
+The main mixed listener starts disabled on port `20808`. An old default of `10808` migrates to `20808`. Other configured ports are preserved. Starting a parallel node leaves the default profile, system proxy and TUN settings alone.
 
-The interface is fixed to English. New nodes receive an independent mixed port from the checked `40000-48999` range. Allocation excludes active system TCP and UDP listeners, the main inbound, and ports assigned to other nodes. **Organize selected** assigns a checked consecutive port block to the selected nodes. Each node stores its own **LAN access** setting: disabled listens on `127.0.0.1`, while enabled listens on `0.0.0.0`.
+The current source runs parallel listeners with Xray and sing-box. Full custom configurations own their inbound and statistics endpoints. An enabled, nonempty full template also reserves those settings for its core.
 
-The first five server-list columns are fixed as **LAN access**, **Status**, **Mixed port**, **Live upload**, and **Live download**. Cached column layouts cannot override this order. Temporary core configurations are removed when a parallel process stops or exits, and stale temporary files from an interrupted session are cleaned during startup.
+Each new profile gets a checked port in `40000–48999`. The allocator skips active TCP and UDP listeners, reserved main and secondary ports, and ports assigned to other nodes. **Organize selected** stops the selected listeners before assigning consecutive ports in display order. Each listener binds to `127.0.0.1` by default or `0.0.0.0` when **LAN access** is enabled for that row.
+
+The interface uses English and preserves imported profile names in their original language. The first five server-list columns are fixed as **LAN access**, **Status**, **Mixed port**, **Live upload**, and **Live download**. Cached column layouts cannot override this order. Temporary core configurations are removed when a parallel process stops or exits, and stale temporary files from an interrupted session are cleaned during startup.
 
 ## Data and process lifecycle
 
-- Each node's mixed port is stored in `ProfileExItem`.
-- Daily and lifetime traffic remain stored in `ServerStatItem`; daily counters reset when the local calendar date changes.
+- Each node's mixed port and LAN setting are stored in `ProfileExItem`. A subscription refresh carries them over only when exactly one old profile matches exactly one replacement.
+- `ServerStatItem` stores daily and lifetime totals. Daily counters reset when the local calendar date changes.
 - Application shutdown stops all parallel core processes and persists traffic counters.
-- Startup validates TCP and UDP port availability. A conflict stops the operation instead of silently selecting another port.
+- Changing ports keeps the old listener online until the new port and configuration pass their checks. A LAN change on the same port must release the socket first.
 - Runtime user data is stored under `guiConfigs` beside the application. Rebuilding the executable does not erase this directory.
 - Parallel sing-box instances use independent cache databases, including when the traditional main core is running.
 - Parallel listeners ignore the legacy global option that creates an additional LAN port; each node uses its assigned mixed port for its selected bind policy.
@@ -39,7 +41,8 @@ The script places these runtime files in the Git-ignored `v2rayN\runtime-assets`
 
 ```powershell
 dotnet build v2rayN\v2rayN.sln -c Release
-v2rayN\ServiceLib.Tests\bin\Release\net10.0\ServiceLib.Tests.exe --no-ansi --progress off --output Normal
+dotnet test --project v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj -c Release
+dotnet test --project v2rayN/v2rayN.WebAPI/Tests/v2rayN.WebAPI.Tests.csproj -c Release
 dotnet run --project v2rayN\ServiceLib.RuntimeTests\ServiceLib.RuntimeTests.csproj -c Release
 ```
 

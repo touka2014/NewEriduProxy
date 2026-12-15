@@ -4,7 +4,7 @@
 
 New Eridu Proxy is an unofficial, English-only Windows fork of [v2rayN](https://github.com/2dust/v2rayN) for users who need several proxy nodes online at the same time. Each node can run through its own mixed inbound port, keep an independent LAN access policy, and report live transfer rates plus daily traffic totals.
 
-This is more than a visual remix: the runtime, configuration flow, statistics pipeline, and server list have been extended for practical multi-node operation while keeping the familiar v2rayN foundation.
+Keep Arcade as your default, start Metro and Video Store on their own ports, then stop Metro when its shift ends. Your default node, system proxy and TUN settings stay put.
 
 ## Highlights
 
@@ -21,14 +21,9 @@ This is more than a visual remix: the runtime, configuration flow, statistics pi
 
 ## Supported parallel cores
 
-Parallel mixed inbounds are supported for standard nodes using:
+The current source supports **Xray** and **sing-box** for parallel listeners. Use a standard profile or a compatible custom outbound.
 
-- Xray
-- v2fly
-- v2fly v5
-- sing-box
-
-Full custom configurations are intentionally excluded from parallel startup because their inbound and statistics endpoints cannot be rewritten safely without making assumptions about the user's configuration.
+Full custom configurations manage their own listeners. An enabled, nonempty full configuration template also blocks parallel startup for that core.
 
 ## Quick start
 
@@ -38,9 +33,11 @@ Full custom configurations are intentionally excluded from parallel startup beca
 4. Choose **Start selected**.
 5. Use **Stop selected** or **Stop all** when those independent listeners are no longer needed.
 
-Choose **Organize selected** to give the selected nodes a checked block of consecutive mixed ports. Running selected nodes are stopped before their ports are reorganized.
+Press `Enter` to set the default node. Selecting rows only changes the target of the next batch action.
 
-The first five server-list columns are always:
+**Organize selected** stops the selected nodes and assigns consecutive free ports in list order. They stay stopped until you choose **Start selected** again.
+
+The default layout puts these five columns first. To reset a saved layout, right-click the list and choose **Restore default column layout**.
 
 1. `LAN access`
 2. `Status`
@@ -56,7 +53,9 @@ The first five server-list columns are always:
 | Parallel node inbound | Automatically assigned | `127.0.0.1` | Independent local access to one selected node |
 | Parallel node with LAN access | Opt-in per node | `0.0.0.0` | Access from trusted devices on the local network |
 
-Before starting or assigning a listener, the application checks active TCP and UDP listeners, the main inbound port, and ports already assigned to other nodes. A conflict stops the operation instead of silently moving the listener.
+Picked a busy port? When you apply a different port to a running node, the client checks reservations, TCP and UDP availability, and the new configuration before stopping the old listener. If any of those checks fail, the old port stays online.
+
+After changing **LAN access**, choose **Start selected** to apply it. Reusing the same port requires stopping the current listener first.
 
 > [!CAUTION]
 > Enabling `LAN access` exposes that node's mixed listener to reachable network interfaces. Only enable it on a trusted network and protect the host with appropriate firewall rules.
@@ -106,7 +105,8 @@ v2rayN\v2rayN\bin\Release\net10.0-windows10.0.19041.0\NewEriduProxy.exe
 Run the test suite with:
 
 ```powershell
-v2rayN\ServiceLib.Tests\bin\Release\net10.0\ServiceLib.Tests.exe --no-ansi --progress off --output Normal
+dotnet test --project v2rayN/ServiceLib.Tests/ServiceLib.Tests.csproj -c Release
+dotnet test --project v2rayN/v2rayN.WebAPI/Tests/v2rayN.WebAPI.Tests.csproj -c Release
 ```
 
 After preparing the runtime cores, verify real parallel listeners with synthetic local traffic:
@@ -138,11 +138,9 @@ The upstream base version is recorded separately in release notes and technical 
 
 ## Branches and upstream updates
 
-- `master` mirrors the official v2rayN upstream branch and does not contain New Eridu customization.
-- `new-eridu-proxy` is the stable customized branch.
-- `feature/*`, `fix/*`, and `upgrade/*` branches are used for isolated development and upstream integration.
+Start each fix, feature or upstream update from the latest `new-eridu-proxy` branch. Use a short-lived `fix/*`, `feature/*` or `upgrade/*` branch and retire it after the changes land.
 
-Official updates are merged into a temporary `upgrade/*` branch first. The customized branch is updated only after conflicts are reviewed, automated tests pass, and the Windows release completes a runtime smoke test.
+We review changes from [v2rayN's mainline](https://github.com/2dust/v2rayN/tree/master), run the automated tests and smoke-test the Windows x64 portable build before merging.
 
 Technical implementation notes are available in [CUSTOMIZATION.md](CUSTOMIZATION.md).
 
