@@ -477,7 +477,7 @@ public sealed partial class V2rayRuntime
                         var result = await ApplyCoreUpdateAsync(stage, token, batch: true);
                         overallSuccess &= result.Success;
                         PublishCoreUpdateProgress(stage.CoreType,
-                            result.Success ? "completed" : "failed",
+                            CoreUpdateWorkflow.GetTerminalPhase(result.Success),
                             isComplete: true,
                             success: result.Success,
                             result.CoreWasRunning,
@@ -646,7 +646,7 @@ public sealed partial class V2rayRuntime
 
             PublishCoreUpdateProgress(
                 coreType,
-                "completed",
+                CoreUpdateWorkflow.GetTerminalPhase(result.Success),
                 isComplete: true,
                 success: result.Success,
                 result.CoreWasRunning,
@@ -1413,6 +1413,8 @@ internal static class CoreUpdateRuntimePolicy
 
 internal static class CoreUpdateWorkflow
 {
+    public static string GetTerminalPhase(bool success) => success ? "completed" : "failed";
+
     public static void RestorePreviousDirectory(
         string installPath,
         string backupPath,
